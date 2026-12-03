@@ -41,12 +41,20 @@ The package is distributed under **GPL-3.0** because it ships Stockfish. See
   version-publishable. On `main`, the binary target uses `path:`; each release
   tag changes it to a checksum-protected `url:`. See [Releasing](#releasing).
 
+## Requirements
+
+| Requirement | Version / Support |
+|---|---|
+| Swift | 6.0+ (`swift-tools-version: 6.0`) |
+| Platforms | macOS 10.15+, iOS 13+, tvOS 13+, watchOS 6+, visionOS 1+, Mac Catalyst 13+, Linux, Windows (`x86_64`), Android (API 28+) |
+| Dependencies | None (Apple links prebuilt `Stockfish.xcframework`; non-Apple compiles Stockfish C++ source) |
+
 ## Installation
 
 Add SwiftStockfish to your package dependencies:
 
 ```swift
-.package(url: "https://github.com/fianchettochess/SwiftStockfish.git", from: "19.0.0")
+.package(url: "https://github.com/fianchettochess/SwiftStockfish.git", from: "19.0.7")
 ```
 
 Package versions track the wrapped Stockfish version. Stockfish 19 maps to the
