@@ -57,9 +57,16 @@ Value Eval::evaluate(const Eval::NNUE::Network&     network,
     nnue -= nnue * i64(nnueComplexity) / 18236;
 
     int material = 534 * pos.count<PAWN>() + pos.non_pawn_material();
-    // Both nnue and optimism are bounded well below VALUE_INFINITE (32001),
-    // and material stays below 100,000 even with maximal promotions, so the
-    // scaled quotient fits well within 32-bit int before the clamp below.
+    /*
+      Modified for SwiftStockfish, 2026-12-07 (GPLv3 5(a) modification notice).
+
+      Change relative to upstream Stockfish sf_19: the int64 scaling expression is
+      narrowed with an explicit static_cast, which clears clang's
+      -Wshorten-64-to-32 in source builds. Behaviour is unchanged: the implicit
+      conversion upstream performed the same narrowing. nnue and optimism are
+      bounded well below VALUE_INFINITE (32001) and material stays below 100,000
+      even with maximal promotions, so the quotient fits in int before the clamp.
+    */
     int v        = static_cast<int>(nnue + (nnue * i64(material) + optimism * i64(7675)) / 91000);
 
     // Damp down the evaluation linearly when shuffling
