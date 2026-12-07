@@ -67,6 +67,12 @@ after it syncs the upstream `src/`. Each is a GPLv3 §5(a)-noticed modification:
   shape and is deliberately untouched: `NO_PREFETCH` already disables it and the
   consuming face passes `-DNO_PREFETCH` for arm64. An ARM64 build without that
   define would still meet it.
+- `0008-evaluate.cpp-explicit-bounded-narrowing.patch` — narrow `Eval::evaluate`'s
+  int64 scaling expression to `int` with an explicit `static_cast`, clearing
+  clang's `-Wshorten-64-to-32` in source builds (Swift 6.4 toolchains). No
+  behaviour change: upstream's implicit conversion performs the same narrowing,
+  and the value is bounded far inside `int` (|nnue|, |optimism| < 32,001;
+  material < 100,000) before the clamp that follows.
 
 If a new upstream tag moves the code a patch touches, `update-stockfish.sh` fails
 loudly; rebase that `.patch` against the new source and re-run (regenerate with
