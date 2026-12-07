@@ -57,7 +57,10 @@ Value Eval::evaluate(const Eval::NNUE::Network&     network,
     nnue -= nnue * i64(nnueComplexity) / 18236;
 
     int material = 534 * pos.count<PAWN>() + pos.non_pawn_material();
-    int v        = nnue + (nnue * i64(material) + optimism * i64(7675)) / 91000;
+    // Both nnue and optimism are bounded well below VALUE_INFINITE (32001),
+    // and material stays below 100,000 even with maximal promotions, so the
+    // scaled quotient fits well within 32-bit int before the clamp below.
+    int v        = static_cast<int>(nnue + (nnue * i64(material) + optimism * i64(7675)) / 91000);
 
     // Damp down the evaluation linearly when shuffling
     v -= v * pos.rule50_count() / 199;
