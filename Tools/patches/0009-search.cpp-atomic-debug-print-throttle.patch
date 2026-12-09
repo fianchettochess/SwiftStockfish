@@ -1,0 +1,29 @@
+--- a/search.cpp
++++ b/search.cpp
+@@ -2108,14 +2108,23 @@
+     // When using nodes, ensure checking rate is not lower than 0.1% of nodes
+     callsCnt = worker.limits.nodes ? std::min(512, int(worker.limits.nodes / 1024)) : 512;
+ 
+-    static TimePoint lastInfoTime = now();
++    /*
++      Modified for SwiftStockfish, 2026-12-09 (GPLv3 5(a) modification notice).
+ 
++      Change relative to upstream Stockfish sf_19: `lastInfoTime` is a relaxed
++      atomic. It is a process-wide throttle for dbg_print(), and SwiftStockfish
++      runs several searchers in one process whose main threads reach this line
++      concurrently; a plain static is a data race there. It never influences
++      the search.
++    */
++    static std::atomic<TimePoint> lastInfoTime{now()};
++
+     TimePoint elapsed = tm.elapsed([&worker]() { return worker.threads.nodes_searched(); });
+     TimePoint tick    = worker.limits.startTime + elapsed;
+ 
+-    if (tick - lastInfoTime >= 1000)
++    if (tick - lastInfoTime.load(std::memory_order_relaxed) >= 1000)
+     {
+-        lastInfoTime = tick;
++        lastInfoTime.store(tick, std::memory_order_relaxed);
+         dbg_print();
+     }
+ 

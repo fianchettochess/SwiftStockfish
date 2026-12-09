@@ -69,12 +69,23 @@ const Option& OptionsMap::operator[](const std::string& name) const {
 void OptionsMap::add(const std::string& name, const Option& option) {
     if (!options_map.count(name))
     {
-        static usize insert_order = 0;
+        /*
+          Modified for SwiftStockfish, 2026-12-09 (GPLv3 5(a) modification notice).
+
+          Change relative to upstream Stockfish sf_19: the printing order is
+          numbered per map. Upstream used a function-local `static usize
+          insert_order`, shared by every OptionsMap in the process, while
+          `operator<<` prints only indices below this map's size. So every map
+          after the first listed no options at all on `uci`, and two maps
+          built at once raced on the counter. SwiftStockfish runs several
+          searchers (each with its own OptionsMap) in one process.
+        */
+        const usize insert_order = options_map.size();
 
         options_map[name] = option;
 
         options_map[name].parent = this;
-        options_map[name].idx    = insert_order++;
+        options_map[name].idx    = insert_order;
     }
     else
     {

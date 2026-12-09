@@ -74,6 +74,23 @@ after it syncs the upstream `src/`. Each is a GPLv3 §5(a)-noticed modification:
   and the value is bounded far inside `int` (|nnue|, |optimism| < 32,001;
   material < 100,000) before the clamp that follows.
 
+- `0008-ucioption.cpp-number-options-per-map.patch` — number each option's
+  printing position within its own `OptionsMap`. Upstream counted with a
+  function-local `static`, shared by every map in the process, while `operator<<`
+  prints only positions below the map's size: every engine after the first in a
+  process answered `uci` with no `option` lines (observed 2026-12-09 on the old
+  bridge's second engine), and two maps built at once raced on the counter. Each
+  SwiftStockfish searcher owns a map, so several now coexist (Fianchetto-k4pk).
+- `0009-search.cpp-atomic-debug-print-throttle.patch` — make `check_time`'s
+  `static lastInfoTime` (the once-a-second `dbg_print` throttle) a relaxed atomic.
+  Concurrent searchers' main threads all reach it; a plain static is a data race.
+  It never influences the search.
+
+The package also carries one Stockfish-derived file outside this tree:
+`Sources/CStockfish/searcher/SearcherCore.cpp`, upstream's `Engine` and
+`UCIEngine` adapted so several searchers share one network and write UCI output
+through a callback. Its header comment lists every departure from upstream.
+
 If a new upstream tag moves the code a patch touches, `update-stockfish.sh` fails
 loudly; rebase that `.patch` against the new source and re-run (regenerate with
 `diff -u upstream/src/<file> Sources/CStockfish/stockfish/<file>`).
