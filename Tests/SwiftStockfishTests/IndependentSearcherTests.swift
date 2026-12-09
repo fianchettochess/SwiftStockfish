@@ -29,13 +29,16 @@ final class EngineTranscript: @unchecked Sendable {
     var count: Int { box.count }
 
     /// Waits until a line after index `from` satisfies `predicate`; returns
-    /// every line after `from`, through the matching one.
+    /// every line after `from`, through the matching one. Polls with
+    /// `Task.sleep`, never `Thread.sleep`: the pumps that fill the transcript
+    /// run on the same cooperative pool, which has as few threads as the host
+    /// has cores, so a blocking wait there can starve them.
     func lines(after from: Int, until predicate: (String) -> Bool,
-               timeout: TimeInterval = 120) throws -> [String] {
+               timeout: TimeInterval = 120) async throws -> [String] {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if let found = box.slice(after: from, through: predicate) { return found }
-            Thread.sleep(forTimeInterval: 0.002)
+            try await Task.sleep(nanoseconds: 2_000_000)
         }
         throw TranscriptError.timedOut
     }
@@ -96,13 +99,13 @@ extension StockfishEngineIntegrationTests {
 
     /// Runs one fixed-node search on a fresh-state engine, from `isready` on.
     private func search(_ engine: StockfishEngine, _ transcript: EngineTranscript,
-                        _ position: String, nodes: Int = Positions.nodes) throws -> SearchOutcome {
+                        _ position: String, nodes: Int = Positions.nodes) async throws -> SearchOutcome {
         let start = transcript.count
         for command in ["setoption name Threads value 1", "setoption name Hash value 16",
                         "ucinewgame", position, "go nodes \(nodes)"] {
             engine.send(command)
         }
-        return try SearchOutcome(transcript.lines(after: start) { $0.hasPrefix("bestmove") })
+        return try SearchOutcome(await transcript.lines(after: start) { $0.hasPrefix("bestmove") })
     }
 
     /// GATES: searchers running at the same time give exactly the answer each
@@ -125,7 +128,7 @@ extension StockfishEngineIntegrationTests {
         var solo: [SearchOutcome] = []
         for position in Positions.all {
             let (engine, transcript) = try makeSearcher(dir)
-            solo.append(try search(engine, transcript, position))
+            solo.append(try await search(engine, transcript, position))
             engine.shutdown()
         }
 
@@ -137,7 +140,7 @@ extension StockfishEngineIntegrationTests {
         for (engine, transcript) in searchers {
             let start = transcript.count
             engine.send("isready")
-            _ = try transcript.lines(after: start) { $0 == "readyok" }
+            _ = try await transcript.lines(after: start) { $0 == "readyok" }
         }
         let before = StockfishEngine.networkDiagnostics
         #expect(before.live == 1, "three searchers on one directory must share one network")
@@ -146,7 +149,7 @@ extension StockfishEngineIntegrationTests {
         let concurrent = try await withThrowingTaskGroup(of: (Int, SearchOutcome).self) { group in
             for (index, (engine, transcript)) in searchers.enumerated() {
                 let position = Positions.all[index]
-                group.addTask { (index, try self.search(engine, transcript, position)) }
+                group.addTask { (index, try await self.search(engine, transcript, position)) }
             }
             var results = [SearchOutcome?](repeating: nil, count: searchers.count)
             for try await (index, outcome) in group { results[index] = outcome }
@@ -179,14 +182,14 @@ extension StockfishEngineIntegrationTests {
         // With an anchor alive, cycling others never reloads the net.
         let loads0 = StockfishEngine.networkDiagnostics.loadsTotal
         let (anchor, anchorTranscript) = try makeSearcher(dir)
-        _ = try search(anchor, anchorTranscript, Positions.all[0])
+        _ = try await search(anchor, anchorTranscript, Positions.all[0])
 
-        func cycle() throws {
+        func cycle() async throws {
             let (engine, transcript) = try makeSearcher(dir)
-            _ = try search(engine, transcript, Positions.all[1], nodes: 3_000)
+            _ = try await search(engine, transcript, Positions.all[1], nodes: 3_000)
             engine.shutdown()
         }
-        for _ in 0..<30 { try cycle() }
+        for _ in 0..<30 { try await cycle() }
 
         #expect(StockfishEngine.networkDiagnostics.loadsTotal == loads0 + 1)
         #expect(StockfishEngine.networkDiagnostics.live == 1)
@@ -196,7 +199,7 @@ extension StockfishEngineIntegrationTests {
         #expect(StockfishEngine.networkDiagnostics.live == 0, "the last searcher must free the net")
 
         // Nobody holds it now, so the next searcher loads it again.
-        try cycle()
+        try await cycle()
         #expect(StockfishEngine.networkDiagnostics.loadsTotal == loads0 + 2)
         #expect(StockfishEngine.networkDiagnostics.live == 0)
         #expect(StockfishEngine.networkDiagnostics.searchersLive == 0)
@@ -228,7 +231,7 @@ extension StockfishEngineIntegrationTests {
         // An independent searcher starts and answers while `first` is live.
         let (independent, transcript) = try makeSearcher(dir)
         independent.send("isready")
-        _ = try transcript.lines(after: 0, until: { $0 == "readyok" }, timeout: 30)
+        _ = try await transcript.lines(after: 0, until: { $0 == "readyok" }, timeout: 30)
         independent.shutdown()
 
         try await Task.sleep(nanoseconds: 300_000_000)
@@ -264,7 +267,7 @@ extension StockfishEngineIntegrationTests {
                         engine.send("position startpos")
                         engine.send("go nodes 2000")
                         if (worker + round) % 2 == 0 {
-                            _ = try transcript.lines(after: 0) { $0.hasPrefix("bestmove") }
+                            _ = try await transcript.lines(after: 0) { $0.hasPrefix("bestmove") }
                         }
                         engine.shutdown()
                     }
@@ -274,6 +277,112 @@ extension StockfishEngineIntegrationTests {
         }
         #expect(StockfishEngine.networkDiagnostics.live == 0)
         #expect(StockfishEngine.networkDiagnostics.searchersLive == 0)
+    }
+
+    /// GATES: a searcher reused across games with `ucinewgame` answers exactly
+    /// as a fresh one does.
+    ///
+    /// HOW IT COULD BREAK BY ACCIDENT: the searcher's own `ucinewgame` (it
+    /// departs from upstream by not re-initialising tablebases) could stop
+    /// clearing the hash table or a history table, so one position's search
+    /// leaks into the next. Options are set once here, so nothing else
+    /// rebuilds the threads or the table between games.
+    ///
+    /// WHAT THE USER WOULD LOSE: annotations that depend on which game a pooled
+    /// worker happened to analyse before, so a re-run disagrees with itself.
+    @Test("a searcher reused with ucinewgame matches a fresh searcher on every position")
+    func reusedSearcherMatchesFresh() async throws {
+        let dir = try await SharedNNUEFixture.directory.value
+
+        var fresh: [SearchOutcome] = []
+        for position in Positions.all {
+            let (engine, transcript) = try makeSearcher(dir)
+            fresh.append(try await search(engine, transcript, position))
+            engine.shutdown()
+        }
+
+        let (engine, transcript) = try makeSearcher(dir)
+        defer { engine.shutdown() }
+        engine.send("setoption name Threads value 1")
+        engine.send("setoption name Hash value 16")
+        var reused: [SearchOutcome] = []
+        // Twice through, so every position also follows a different one.
+        for position in Positions.all + Positions.all {
+            let start = transcript.count
+            for command in ["ucinewgame", position, "go nodes \(Positions.nodes)"] {
+                engine.send(command)
+            }
+            reused.append(try SearchOutcome(
+                await transcript.lines(after: start) { $0.hasPrefix("bestmove") }))
+        }
+
+        #expect(reused == fresh + fresh)
+    }
+
+    /// GATES: one `send` holding several newline-separated commands runs each
+    /// of them, as the bridge's original line-buffered input did.
+    ///
+    /// HOW IT COULD BREAK BY ACCIDENT: the session executes one line per
+    /// queue entry; without the split, the whole string reaches the UCI
+    /// parser as one command and the `go` is silently lost (or the text is
+    /// rejected as a bad `position`, which ends the process).
+    ///
+    /// WHAT THE USER WOULD LOSE: callers that batch commands in one string
+    /// wait forever for a bestmove, or the app exits.
+    @Test("several newline-separated commands in one send all run")
+    func multiLineCommandRunsEveryLine() async throws {
+        let dir = try await SharedNNUEFixture.directory.value
+        let (engine, transcript) = try makeSearcher(dir)
+        defer { engine.shutdown() }
+
+        engine.send("position startpos\ngo depth 5")
+        let lines = try await transcript.lines(after: 0, until: { $0.hasPrefix("bestmove") }, timeout: 30)
+        #expect(lines.contains { $0.hasPrefix("info depth 5 ") })
+
+        // Still alive and answering afterwards.
+        let start = transcript.count
+        engine.send("isready\n")
+        _ = try await transcript.lines(after: start, until: { $0 == "readyok" }, timeout: 30)
+    }
+
+    /// GATES: independent searchers refuse `SyzygyPath`; exclusive engines
+    /// still accept it.
+    ///
+    /// HOW IT COULD BREAK BY ACCIDENT: loading tablebases is process-wide and
+    /// waits for every searcher to go idle, so a pool worker that set it would
+    /// stall (or, mid-search, deadlock) the rest of the pool. The refusal hangs
+    /// on one flag passed at creation; passing the wrong one either lets
+    /// workers set it or takes it away from the single engine.
+    ///
+    /// WHAT THE USER WOULD LOSE: parallel annotation that hangs, or endgame
+    /// tablebases in single-engine analysis.
+    @Test("independent searchers refuse SyzygyPath; exclusive engines accept it")
+    func syzygyPathOnlyOnExclusiveEngines() async throws {
+        let dir = try await SharedNNUEFixture.directory.value
+        let refusal = "info string SyzygyPath is not available on independent searchers; option unchanged"
+        let emptyDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swiftstockfish-syzygy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: emptyDir) }
+
+        let (independent, transcript) = try makeSearcher(dir)
+        // Option names are case-insensitive in UCI.
+        for name in ["SyzygyPath", "syzygypath"] {
+            let start = transcript.count
+            independent.send("setoption name \(name) value \(emptyDir.path)")
+            independent.send("isready")
+            let lines = try await transcript.lines(after: start, until: { $0 == "readyok" }, timeout: 30)
+            #expect(lines.contains(refusal), "\(name) was not refused")
+        }
+        independent.shutdown()
+
+        let exclusive = try #require(StockfishEngine(networkDirectory: dir))
+        defer { exclusive.shutdown() }
+        let exclusiveTranscript = EngineTranscript(exclusive)
+        exclusive.send("setoption name SyzygyPath value \(emptyDir.path)")
+        exclusive.send("isready")
+        let lines = try await exclusiveTranscript.lines(after: 0, until: { $0 == "readyok" }, timeout: 30)
+        #expect(!lines.contains(refusal))
     }
 }
 
