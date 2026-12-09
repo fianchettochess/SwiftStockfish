@@ -9,6 +9,7 @@
 // layout. See SearcherCore.h.
 
 #include <chrono>
+#include <atomic>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
@@ -50,6 +51,10 @@ namespace {
 // release happen on different threads.
 std::mutex              gLifecycleMutex;
 std::condition_variable gLifecycleCV;
+
+// Sessions (searchers) alive in this process, exclusive and independent alike.
+std::atomic<std::size_t> gSessionsLive{0};
+
 bool                    gEngineLive = false;
 
 void acquire_exclusive_slot() {
@@ -113,6 +118,7 @@ void deliver_output(const char* text, std::size_t length, void* ctx) {
 // until `quit`, or until the queue is shut down (EOF reads as `quit`).
 void runEngine(SFEngineImpl* impl) {
     auto session = SwiftStockfishCore::session_create(impl->argv0.c_str(), deliver_output, impl);
+    gSessionsLive.fetch_add(1, std::memory_order_relaxed);
 
     std::string cmd;
     bool        running = true;
@@ -124,6 +130,7 @@ void runEngine(SFEngineImpl* impl) {
     }
 
     SwiftStockfishCore::session_destroy(session);
+    gSessionsLive.fetch_sub(1, std::memory_order_relaxed);
 }
 
 SFEngineRef create_engine(const char* nnueDir, bool exclusive) {
@@ -269,4 +276,6 @@ size_t sf_network_loads_total(void) { return SwiftStockfishCore::network_loads_t
 size_t sf_networks_live(void) { return SwiftStockfishCore::networks_live(); }
 
 uint64_t sf_networks_content_hash(void) { return SwiftStockfishCore::networks_content_hash(); }
+
+size_t sf_sessions_live(void) { return gSessionsLive.load(std::memory_order_relaxed); }
 }

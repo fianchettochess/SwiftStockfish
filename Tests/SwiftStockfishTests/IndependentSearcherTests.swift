@@ -12,11 +12,6 @@
 
 import Testing
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
-#endif
 @testable import SwiftStockfish
 
 /// Collects an engine's output so a test can wait for a line and then read
@@ -110,24 +105,6 @@ extension StockfishEngineIntegrationTests {
         return try SearchOutcome(transcript.lines(after: start) { $0.hasPrefix("bestmove") })
     }
 
-    private func currentResidentBytes() -> Int {
-        #if canImport(Darwin)
-        var info = mach_task_basic_info()
-        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
-        let kr = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
-            }
-        }
-        return kr == KERN_SUCCESS ? Int(info.resident_size) : 0
-        #else
-        guard let statm = try? String(contentsOfFile: "/proc/self/statm", encoding: .utf8),
-              let pages = statm.split(separator: " ").dropFirst().first.flatMap({ Int($0) })
-        else { return 0 }
-        return pages * Int(sysconf(Int32(_SC_PAGESIZE)))
-        #endif
-    }
-
     /// GATES: searchers running at the same time give exactly the answer each
     /// gives alone, and never write to the network they share.
     ///
@@ -182,12 +159,14 @@ extension StockfishEngineIntegrationTests {
     }
 
     /// GATES: the shared network is loaded once while any searcher holds it,
-    /// freed with the last one, and searcher teardown returns its memory.
+    /// freed with the last one, and every searcher is destroyed on shutdown.
     ///
     /// HOW IT COULD BREAK BY ACCIDENT: a reference-count slip either reloads
     /// the ~100 MB net per searcher, keeps it forever, or frees it under a live
-    /// searcher; a teardown that forgets the hash table or threads leaks
-    /// ~16 MB per annotated position.
+    /// searcher; a teardown that skips destroying the searcher keeps its hash
+    /// table and threads (~50 MB) per annotated position. Counts, not RSS: the
+    /// allocator keeps freed pages, so resident size is not a leak signal
+    /// (LeakSanitizer on Linux is the byte-level check).
     ///
     /// WHAT THE USER WOULD LOSE: memory on phones, where a pool of searchers is
     /// only affordable if they share the net and give everything back.
@@ -195,6 +174,7 @@ extension StockfishEngineIntegrationTests {
     func createDestroyCyclesShareAndFree() async throws {
         let dir = try await SharedNNUEFixture.directory.value
         try #require(StockfishEngine.networkDiagnostics.live == 0)
+        try #require(StockfishEngine.networkDiagnostics.searchersLive == 0)
 
         // With an anchor alive, cycling others never reloads the net.
         let loads0 = StockfishEngine.networkDiagnostics.loadsTotal
@@ -206,16 +186,11 @@ extension StockfishEngineIntegrationTests {
             _ = try search(engine, transcript, Positions.all[1], nodes: 3_000)
             engine.shutdown()
         }
-        for _ in 0..<3 { try cycle() }  // Warm allocator pools before measuring.
-        let residentBefore = currentResidentBytes()
         for _ in 0..<30 { try cycle() }
-        let residentAfter = currentResidentBytes()
 
         #expect(StockfishEngine.networkDiagnostics.loadsTotal == loads0 + 1)
         #expect(StockfishEngine.networkDiagnostics.live == 1)
-        // A leaked searcher keeps its 16 MB hash table: 30 of them are ~480 MB.
-        #expect(residentAfter - residentBefore < 64 * 1024 * 1024,
-                "resident grew \((residentAfter - residentBefore) / 1_048_576) MB over 30 cycles")
+        #expect(StockfishEngine.networkDiagnostics.searchersLive == 1, "a cycled searcher outlived its shutdown")
 
         anchor.shutdown()
         #expect(StockfishEngine.networkDiagnostics.live == 0, "the last searcher must free the net")
@@ -224,6 +199,7 @@ extension StockfishEngineIntegrationTests {
         try cycle()
         #expect(StockfishEngine.networkDiagnostics.loadsTotal == loads0 + 2)
         #expect(StockfishEngine.networkDiagnostics.live == 0)
+        #expect(StockfishEngine.networkDiagnostics.searchersLive == 0)
     }
 
     /// GATES: the exclusive (default) engine keeps its one-per-process
@@ -297,6 +273,7 @@ extension StockfishEngineIntegrationTests {
             try await group.waitForAll()
         }
         #expect(StockfishEngine.networkDiagnostics.live == 0)
+        #expect(StockfishEngine.networkDiagnostics.searchersLive == 0)
     }
 }
 

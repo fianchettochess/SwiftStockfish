@@ -56,6 +56,11 @@ size_t sf_network_loads_total(void);
 size_t sf_networks_live(void);
 uint64_t sf_networks_content_hash(void);
 
+/// Diagnostics: engines (exclusive or independent) whose searcher exists now.
+/// Drops when sf_destroy returns, after the searcher's hash table and threads
+/// are freed.
+size_t sf_sessions_live(void);
+
 #ifdef __cplusplus
 }
 #endif

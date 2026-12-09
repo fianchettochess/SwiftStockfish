@@ -57,6 +57,9 @@ public final class StockfishEngine: @unchecked Sendable {
         public let live: Int
         /// Hash of the contents of every live network; 0 when none is live.
         public let contentHash: UInt64
+        /// Engines whose searcher (hash table, threads) exists now. Drops
+        /// when ``shutdown()`` returns.
+        public let searchersLive: Int
     }
 
     /// Current ``NetworkDiagnostics``. Computing `contentHash` reads every
@@ -65,7 +68,8 @@ public final class StockfishEngine: @unchecked Sendable {
         NetworkDiagnostics(
             loadsTotal: Int(sf_network_loads_total()),
             live: Int(sf_networks_live()),
-            contentHash: sf_networks_content_hash()
+            contentHash: sf_networks_content_hash(),
+            searchersLive: Int(sf_sessions_live())
         )
     }
 
