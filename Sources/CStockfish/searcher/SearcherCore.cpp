@@ -59,10 +59,10 @@
     static-initialisation time and only read.
   * OptionsMap insertion order: upstream numbers options from a function-local
     static counter, so every OptionsMap after the first in a process listed no
-    options on `uci` (and concurrent construction raced). Tools/patches/0008
+    options on `uci` (and concurrent construction raced). Tools/patches/0009
     numbers them per map.
   * SearchManager::check_time's `static lastInfoTime` (debug-print throttle)
-    became a relaxed atomic in Tools/patches/0009, so concurrent searchers do
+    became a relaxed atomic in Tools/patches/0010, so concurrent searchers do
     not race on it. It never affects search results.
   * POSIX shared memory for the network (shm_unix.h) keeps a mutex-guarded
     registry; sandboxed hosts (iOS, sandboxed macOS) fall back to local memory.
@@ -84,7 +84,7 @@
     terminate_on_critical_error after emitting the message. Hosts must send
     well-formed UCI.
   * Skill Level's move picker used a function-local `static PRNG`, one
-    unsynchronised generator for the whole process. Tools/patches/0010 makes it
+    unsynchronised generator for the whole process. Tools/patches/0011 makes it
     `thread_local`; only a searcher's main search thread calls it, so each
     searcher draws from its own generator.
   * Command lines: the bridge splits each sf_send_command string on '\n' and

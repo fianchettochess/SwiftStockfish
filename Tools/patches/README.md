@@ -73,19 +73,18 @@ after it syncs the upstream `src/`. Each is a GPLv3 §5(a)-noticed modification:
   behaviour change: upstream's implicit conversion performs the same narrowing,
   and the value is bounded far inside `int` (|nnue|, |optimism| < 32,001;
   material < 100,000) before the clamp that follows.
-
-- `0008-ucioption.cpp-number-options-per-map.patch` — number each option's
+- `0009-ucioption.cpp-number-options-per-map.patch` — number each option's
   printing position within its own `OptionsMap`. Upstream counted with a
   function-local `static`, shared by every map in the process, while `operator<<`
   prints only positions below the map's size: every engine after the first in a
   process answered `uci` with no `option` lines (observed 2026-12-09 on the old
   bridge's second engine), and two maps built at once raced on the counter. Each
   SwiftStockfish searcher owns a map, so several now coexist (Fianchetto-k4pk).
-- `0009-search.cpp-atomic-debug-print-throttle.patch` — make `check_time`'s
+- `0010-search.cpp-atomic-debug-print-throttle.patch` — make `check_time`'s
   `static lastInfoTime` (the once-a-second `dbg_print` throttle) a relaxed atomic.
   Concurrent searchers' main threads all reach it; a plain static is a data race.
   It never influences the search.
-- `0010-search.cpp-per-searcher-skill-prng.patch` — make `Skill::pick_best`'s
+- `0011-search.cpp-per-searcher-skill-prng.patch` — make `Skill::pick_best`'s
   generator `thread_local` instead of one process-wide `static PRNG`. Only a
   searcher's main search thread calls it, so each in-process searcher draws from
   its own generator (seeded from the time and the thread), and concurrent
