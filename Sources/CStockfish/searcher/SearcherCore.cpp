@@ -46,10 +46,14 @@
     one engine's options; it is not made here.
   * Syzygy tablebases (Tablebases::init and its tables) are process-wide.
     `TablebaseGate` lets a SyzygyPath change run only while no searcher in the
-    process is searching, and holds new searches until it finishes. Upstream's
-    search_clear() also re-runs Tablebases::init to "free mapped files"
-    (upstream marks it "does not work with multiple instances"); here
-    ucinewgame/Clear Hash leave the tables alone.
+    process is searching, and holds new searches until it finishes. Because
+    that wait can stall every other searcher, only exclusive engines
+    (`sf_create`) may set SyzygyPath; an independent searcher answers
+    `info string` and keeps the option unchanged. Tables an exclusive engine
+    loaded are visible to independent searchers too. Upstream's search_clear()
+    also re-runs Tablebases::init to "free mapped files" (upstream marks it
+    "does not work with multiple instances"); here ucinewgame/Clear Hash keep
+    the loaded tables.
   * NUMA config: each SharedNetwork owns its NumaReplicationContext; searchers
     read it and never change it. STARTUP_PROCESSOR_AFFINITY is computed at
     static-initialisation time and only read.
@@ -62,10 +66,29 @@
     not race on it. It never affects search results.
   * POSIX shared memory for the network (shm_unix.h) keeps a mutex-guarded
     registry; sandboxed hosts (iOS, sandboxed macOS) fall back to local memory.
-    Either way this process holds one copy per SharedNetwork.
-  * Remaining process exits are upstream's, unchanged: a network that failed to
-    load exits at the first `go`/`eval` (verify), and an illegal `position`
-    command exits through terminate_on_critical_error.
+    Either way this process holds one copy per SharedNetwork. The copy is
+    briefly doubled while a network loads (it is built in local memory, then
+    placed), and while two entries overlap: a searcher switching EvalFile or
+    NumaPolicy, or a new searcher loading the net while the last holder of the
+    previous copy is still freeing it.
+  * Unix socket path: where shared memory is available, each network serves
+    other processes on `<tmp>/stockfish-<uid>/sfshm_<hash>/<pid>.sock`. Two
+    same-content entries alive at once in this process use the same path, so
+    tearing one down can unlink the other's socket. Other processes then load
+    their own copy; this process is unaffected. Paths are unlinked at exit, not
+    after a crash or kill (upstream behaviour).
+  * Remaining process exits are upstream's, unchanged, and end the WHOLE
+    process, every searcher included: a network that failed to load exits at
+    the first `go`/`eval` (verify), and bad input (an illegal `position`, a
+    malformed `go` argument, a failed `flip`) exits through
+    terminate_on_critical_error after emitting the message. Hosts must send
+    well-formed UCI.
+  * Skill Level's move picker used a function-local `static PRNG`, one
+    unsynchronised generator for the whole process. Tools/patches/0010 makes it
+    `thread_local`; only a searcher's main search thread calls it, so each
+    searcher draws from its own generator.
+  * Command lines: the bridge splits each sf_send_command string on '\n' and
+    executes the lines in order, as the old getline-based input did.
 */
 
 #include "SearcherCore.h"
@@ -709,7 +732,7 @@ constexpr auto BenchmarkCommand = "speedtest";
 
 class Session {
    public:
-    Session(const char* argv0, OutputFn outputFn, void* outputContext);
+    Session(const char* argv0, OutputFn outputFn, void* outputContext, bool syzygyAllowed);
 
     bool execute(const std::string& cmd);
 
@@ -743,15 +766,20 @@ class Session {
     std::ofstream debugLog;          // Guarded by outputMutex
     char          debugLogLast = '\n';
     std::string   currentCmd;
+    const bool    syzygyAllowed;
 
     // Last, so it is destroyed first: its search thread may still emit while
     // stopping, and emit() needs everything above.
     Searcher engine;
 };
 
-Session::Session(const char* argv0, OutputFn outputFn, void* outputContext) :
+Session::Session(const char* argv0,
+                 OutputFn    outputFn,
+                 void*       outputContext,
+                 bool        syzygyAllowed) :
     output(outputFn),
     context(outputContext),
+    syzygyAllowed(syzygyAllowed),
     engine(argv0 ? std::optional{path_from_utf8(argv0)} : std::nullopt) {
 
     engine.get_options().add_info_listener([this](const std::optional<std::string>& str) {
@@ -1216,6 +1244,11 @@ void Session::benchmark(std::istream& args) {
     init_search_update_listeners();
 }
 
+// UCI option names compare case-insensitively, as OptionsMap does.
+static bool names_equal(const std::string& a, const std::string& b) {
+    return !CaseInsensitiveLess{}(a, b) && !CaseInsensitiveLess{}(b, a);
+}
+
 void Session::setoption(std::istringstream& is) {
     engine.wait_for_search_finished();
 
@@ -1233,7 +1266,12 @@ void Session::setoption(std::istringstream& is) {
     while (is >> token)
         value += (value.empty() ? "" : " ") + token;
 
-    if (engine.get_options().count(name))
+    // Tablebases are process-wide, and loading them waits for every searcher
+    // in the process to finish. An independent searcher must never stall the
+    // others, so it refuses the option and keeps its current value.
+    if (!syzygyAllowed && names_equal(name, "SyzygyPath"))
+        emit("info string SyzygyPath is not available on independent searchers; option unchanged\n");
+    else if (engine.get_options().count(name))
     {
         // Re-serialized in the normalized form the parse above produced; the
         // engine's parse of it yields the same name and value.
@@ -1350,9 +1388,9 @@ void Session::terminate_on_critical_error(const std::string& message) {
 // Seam entry points
 // ---------------------------------------------------------------------------
 
-Session* session_create(const char* argv0, OutputFn output, void* context) {
+Session* session_create(const char* argv0, OutputFn output, void* context, bool syzygyAllowed) {
     init_process_tables();
-    return new Session(argv0, output, context);
+    return new Session(argv0, output, context, syzygyAllowed);
 }
 
 bool session_execute(Session* session, const char* line, std::size_t length) {

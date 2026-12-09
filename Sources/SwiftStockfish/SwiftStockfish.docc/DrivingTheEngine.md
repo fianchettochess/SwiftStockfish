@@ -130,8 +130,10 @@ let a = StockfishEngine(networkDirectory: netsDir, concurrency: .independent)
 let b = StockfishEngine(networkDirectory: netsDir, concurrency: .independent)
 ```
 
-Syzygy tablebases are process-wide: `setoption name SyzygyPath` on any engine
-waits until no engine is searching, then applies to all of them.
+Syzygy tablebases are process-wide, and loading them waits until no engine is
+searching. Only ``StockfishEngine/Concurrency/exclusive`` engines may set
+`SyzygyPath`; an independent searcher answers with an `info string` and keeps
+the option unchanged. Tables an exclusive engine loaded serve every engine.
 
 ## The low-level C bridge
 

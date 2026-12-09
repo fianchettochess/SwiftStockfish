@@ -136,8 +136,10 @@ Two constraints govern the engine lifecycle:
   never waits. Each has its own options, position, hash table and threads; all
   share one read-only NNUE network per net directory, loaded once and freed with
   the last engine using it. A `Threads 1`, fixed-node search gives the same result
-  alone or beside other searchers. `SyzygyPath` is process-wide: setting it waits
-  until no engine is searching.
+  alone or beside other searchers. Syzygy tables are process-wide and loading
+  them waits until no engine is searching, so only exclusive engines may set
+  `SyzygyPath`; an independent searcher answers with an `info string` and keeps
+  the option unchanged.
 
 ## The low-level C bridge
 

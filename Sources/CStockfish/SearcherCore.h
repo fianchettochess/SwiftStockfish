@@ -37,7 +37,10 @@ class Session;
 // Builds a searcher. `argv0` plays the role of Stockfish's argv[0]: the net is
 // looked up in its directory. Blocks while the net loads (first user only).
 // Search threads are created on the calling thread, so they inherit its QoS.
-Session* session_create(const char* argv0, OutputFn output, void* context);
+// With `syzygyAllowed` false, `setoption name SyzygyPath` is refused with an
+// `info string` and the option keeps its value: loading tablebases is
+// process-wide and waits for every searcher in the process to go idle.
+Session* session_create(const char* argv0, OutputFn output, void* context, bool syzygyAllowed);
 
 // Runs one UCI command line. Returns false once the command was `quit`; the
 // caller then destroys the session. Must not be called concurrently for one

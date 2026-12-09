@@ -144,8 +144,13 @@ for (engine, fen) in zip(workers, fens) {
 A fixed-node, one-thread search gives the same answer whether it runs alone or
 beside others. Each extra searcher costs its hash table, search-thread stack
 and per-thread tables (about 50 MB resident at `Hash 16` on a Mac), not
-another copy of the network. Syzygy tables are process-wide: setting
-`SyzygyPath` on any engine waits until no engine is searching.
+another copy of the network.
+
+Syzygy tables are process-wide, and loading them waits until no engine in the
+process is searching. So only `.exclusive` engines may set `SyzygyPath`; an
+`.independent` searcher answers `info string SyzygyPath is not available on
+independent searchers; option unchanged` and keeps the option's value. Tables
+an exclusive engine loaded are used by every engine in the process.
 
 ## NNUE weight provisioning
 
@@ -190,6 +195,19 @@ Any other value leaves the live suite disabled. The live tests run serially and
 share one persistent, versioned NNUE fixture. Before either test creates an
 engine, the loader verifies the full pinned SHA-256 digest of the cached
 network. The first run downloads about 94 MB; later runs reuse valid files.
+
+**Release verification runs the live suite, never the default one alone.** The
+pre-tag checks on macOS and in Docker Linux both set `SWIFTSTOCKFISH_INTEGRATION=1`
+and point `SWIFTSTOCKFISH_NNUE_CACHE` at a directory holding the verified net
+(the loader re-checks its pinned SHA-256 and downloads nothing when it matches).
+Without them the multi-searcher, parity and lifecycle tests are skipped and
+the run proves only the offline suite:
+
+```sh
+docker run --rm -v "$PWD":/src:ro -v "$NNUE_CACHE":/nnue -w /src \
+  -e SWIFTSTOCKFISH_INTEGRATION=1 -e SWIFTSTOCKFISH_NNUE_CACHE=/nnue \
+  swift:6.2 bash -c 'swift test --scratch-path /tmp/b'
+```
 
 CI builds the Linux source arm in a digest-pinned snapshot of Swift's
 `nightly-6.4.x-jammy` release-branch image. Pull requests run only on that

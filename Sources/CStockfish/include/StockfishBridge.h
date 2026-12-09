@@ -26,6 +26,16 @@ typedef void (*SFOutputCallback)(const char *line, const void *context);
 //     once, alongside an `sf_create` engine, and creating one never waits for
 //     another. Each has its own options, position, hash table and threads;
 //     all share one read-only NNUE network per net directory.
+//   * Only `sf_create` engines may set `SyzygyPath`. Tablebases are
+//     process-wide and loading them waits until no engine in the process is
+//     searching, so an independent searcher answers
+//     `info string SyzygyPath is not available on independent searchers;
+//     option unchanged` and keeps the option's value.
+//   * One `sf_send_command` string may hold several '\n'-separated command
+//     lines; they run in order. Lines after a `quit` are dropped.
+//   * Malformed input that upstream Stockfish treats as fatal (an illegal
+//     `position`, a bad `go` argument) still ends the whole process, every
+//     engine included.
 //   * Call `sf_destroy` EXACTLY ONCE per successful create. A second
 //     `sf_destroy`, or any `sf_send_command` / `sf_set_output_callback` after
 //     `sf_destroy`, is undefined behaviour (use-after-free) — the returned

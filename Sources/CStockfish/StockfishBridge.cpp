@@ -116,8 +116,14 @@ void deliver_output(const char* text, std::size_t length, void* ctx) {
 // (std::thread) arms. Builds the searcher HERE, so its search threads are
 // created by (and inherit the QoS of) this thread, then executes commands
 // until `quit`, or until the queue is shut down (EOF reads as `quit`).
+// One sf_send_command string may hold several '\n'-separated lines; each runs
+// in order, as the old getline-based input did. Lines after a `quit` are
+// dropped.
 void runEngine(SFEngineImpl* impl) {
-    auto session = SwiftStockfishCore::session_create(impl->argv0.c_str(), deliver_output, impl);
+    // Only exclusive engines may load Syzygy tablebases: the load waits for
+    // every searcher in the process, which would stall independent ones.
+    auto session = SwiftStockfishCore::session_create(impl->argv0.c_str(), deliver_output, impl,
+                                                      /*syzygyAllowed=*/impl->exclusive);
     gSessionsLive.fetch_add(1, std::memory_order_relaxed);
 
     std::string cmd;
@@ -126,7 +132,17 @@ void runEngine(SFEngineImpl* impl) {
     {
         if (!impl->inputQueue.pop(cmd))
             cmd = "quit";
-        running = SwiftStockfishCore::session_execute(session, cmd.data(), cmd.size());
+
+        std::size_t start = 0;
+        while (running)
+        {
+            const std::size_t end    = cmd.find('\n', start);
+            const std::size_t length = (end == std::string::npos ? cmd.size() : end) - start;
+            running = SwiftStockfishCore::session_execute(session, cmd.data() + start, length);
+            if (end == std::string::npos)
+                break;
+            start = end + 1;
+        }
     }
 
     SwiftStockfishCore::session_destroy(session);
