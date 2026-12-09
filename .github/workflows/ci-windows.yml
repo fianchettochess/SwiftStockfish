@@ -33,7 +33,12 @@ concurrency:
 jobs:
   windows:
     name: SwiftStockfish — Windows gate / tests (Swift 6.4.2, x86_64-msvc)
-    runs-on: windows-latest
+    # Pinned: windows-latest moved to Visual Studio 18 (MSVC STL 14.52), whose
+    # yvals_core.h static_asserts "expected Clang 22 or newer" (STL1000) and
+    # rejects Swift 6.4.2's bundled clang on every C++ file. windows-2022 ships
+    # the VS 17 STL that this toolchain compiles. Move back to windows-latest
+    # once the Swift toolchain's clang is 22+.
+    runs-on: windows-2022
     timeout-minutes: 60
     steps:
       # Before any checkout. Windows runners set core.autocrlf=true globally, and
