@@ -10,8 +10,9 @@ A Swift package that wraps the [Stockfish](https://stockfishchess.org) chess
 engine. On **Apple** platforms, the engine links the prebuilt, multi-architecture
 `Stockfish.xcframework`; on **Linux**, **Windows** and **Android**, the bundled Stockfish
 source is compiled directly.
-In both cases, a small C++ bridge in the `CStockfish` target drives Stockfish's
-UCI loop over an in-process queue. The `SwiftStockfish` target provides a Swift
+In both cases, a small C++ bridge in the `CStockfish` target runs Stockfish
+searchers that speak UCI over an in-process queue, without touching process
+stdio. The `SwiftStockfish` target provides a Swift
 API (`StockfishEngine`) and a version-aware NNUE network manager
 (`StockfishNetworkLoader`).
 
@@ -100,7 +101,8 @@ engine.send("go depth 20")
 For startup diagnostics, `engine.startupTimings` reports monotonic elapsed
 seconds for `networkVerificationSeconds` and `bridgeCreationSeconds`. The
 first includes the full network integrity check (or a successful in-process
-cache lookup); the second includes the native bridge's lifecycle gate. UCI
+cache lookup); the second includes the native bridge's exclusive-engine gate (exclusive
+engines only). UCI
 handshake and search time are measured separately by the caller. These values
 are available after successful creation and do not alter verification or caching.
 
@@ -116,13 +118,34 @@ are available after successful creation and do not alter verification or caching
 > preflight.
 
 > [!WARNING]
-> **Use one engine at a time per process.** The bridge swaps the process-global
-> `std::cin`/`std::cout` stream buffers so Stockfish talks to an in-memory
-> command queue and output callback. The bridge enforces the single-instance
-> rule with a lifecycle gate: creating a second `StockfishEngine` blocks the
-> calling thread until the first is fully torn down. Never create or tear down
-> an engine on the main actor. Call `shutdown()` (or release the engine) before
-> creating another; a leaked engine blocks the next creation indefinitely.
+> **Exclusive or independent.** `StockfishEngine(networkDirectory:)` creates an
+> *exclusive* engine: at most one is live per process, and creating a second
+> blocks the calling thread until the first is fully torn down (a leaked one
+> blocks the next creation indefinitely). Pass `concurrency: .independent` for a
+> searcher that never waits: any number can search at once, each with its own
+> options, hash table and threads, all sharing one read-only NNUE network that
+> is loaded once and freed with the last engine using it. Never create or tear
+> down an engine on the main actor.
+
+### Several searchers at once
+
+```swift
+let workers = (0..<3).compactMap { _ in
+    StockfishEngine(networkDirectory: netsDir, concurrency: .independent)
+}
+for (engine, fen) in zip(workers, fens) {
+    engine.send("setoption name Threads value 1")
+    engine.send("setoption name Hash value 16")
+    engine.send("position fen \(fen)")
+    engine.send("go nodes 400000")
+}
+```
+
+A fixed-node, one-thread search gives the same answer whether it runs alone or
+beside others. Each extra searcher costs its hash table, search-thread stack
+and per-thread tables (about 50 MB resident at `Hash 16` on a Mac), not
+another copy of the network. Syzygy tables are process-wide: setting
+`SyzygyPath` on any engine waits until no engine is searching.
 
 ## NNUE weight provisioning
 
@@ -452,8 +475,10 @@ SwiftStockfish/
   Sources/
     CStockfish/                  # bridge plus vendored engine source
       include/StockfishBridge.h  # Public umbrella header (publicHeadersPath)
-      StockfishConfig.h          # config header, #included by the bridge (no force-include)
-      StockfishBridge.cpp        # the bridge: drives Stockfish's UCI loop over an in-process queue
+      StockfishConfig.h          # engine SIMD/NNUE config (types.h includes it; no force-include)
+      StockfishBridge.cpp        # the bridge: engine threads, command queue, C API (no engine headers)
+      SearcherCore.h             # the seam between the bridge and the engine-side searcher
+      searcher/SearcherCore.cpp  # engine-side searcher + UCI session; ships inside the engine binary
       StockfishIO.h              # in-memory command queue and output callback (portable bridge I/O)
       stockfish/                 # copied Stockfish source: .cpp files compile in the
                                  #   source arm and are excluded in the Apple binary arm

@@ -6,8 +6,8 @@ manager.
 
 On **Apple** platforms the engine links a prebuilt, multi-arch
 `Stockfish.xcframework`; on **Linux** and **Android** the same Stockfish source is
-compiled from source. Either way a small C++ bridge drives Stockfish's UCI loop
-over an in-process queue, and the Swift surface is identical on every platform.
+compiled from source. Either way a small C++ bridge runs Stockfish searchers
+that speak UCI over an in-process queue, and the Swift surface is identical on every platform.
 
 - Wraps **Stockfish source version 19** (`StockfishNetworks.stockfishVersion`).
 - **GPL-3.0** — this package ships and links Stockfish, so the whole package is a
@@ -32,10 +32,11 @@ over an in-process queue, and the Swift surface is identical on every platform.
     `await` it) before `StockfishEngine(networkDirectory:)`. Raw `CStockfish`
     consumers get no preflight.
 
-!!! danger "One engine per process"
-    The bridge enforces the single-instance rule with a lifecycle gate: creating a
-    second `StockfishEngine(...)` **blocks the calling thread** until the first is
-    fully torn down. Never create or tear down an engine on the main thread/actor —
+!!! danger "One exclusive engine per process"
+    An engine created with the default `concurrency: .exclusive` is one of at most
+    one per process: creating a second **blocks the calling thread** until the
+    first is fully torn down. Engines created with `concurrency: .independent`
+    never wait and can search side by side, sharing one read-only NNUE network. Never create or tear down an engine on the main thread/actor —
     the create can block and `shutdown()` joins threads. Always `shutdown()` or
     release the first engine before creating another; a leaked engine hangs the next
     create forever.

@@ -1,26 +1,18 @@
-#include "StockfishConfig.h"
 #include "StockfishBridge.h"
 #include "StockfishIO.h"
+#include "SearcherCore.h"
 
-// NOTE (SwiftStockfish): the original Fianchetto bridge used "src/<header>"
-// paths because the bridge lived one directory above the engine's `src/`
-// tree. In this package the engine source lives in `stockfish/` and the
-// CStockfish target adds a `.headerSearchPath("stockfish")`, so these are
-// bare includes — matching how the engine's own translation units include
-// each other.
-#include "bitboard.h"
-#include "misc.h"
-#include "position.h"
-#include "tune.h"
-#include "uci.h"
+// This translation unit deliberately includes NO Stockfish engine header. The
+// engine-side searcher (searcher/SearcherCore.cpp) is compiled with the
+// engine's SIMD flags; on Apple this file is compiled by SwiftPM without them.
+// Keeping engine types out of here means the two can never disagree about a
+// layout. See SearcherCore.h.
 
-#include <string>
-#include <mutex>
-#include <condition_variable>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
-#include <iostream>
-#include <streambuf>
+#include <mutex>
+#include <string>
 
 #if defined(__APPLE__)
     // Apple keeps the existing pthread engine thread + QoS pinning (load-bearing
@@ -31,102 +23,48 @@
     #include <system_error>  // std::system_error from a failed std::thread construction
 #endif
 
-// NOTE: this bridge swaps the process-global `std::cin` / `std::cout`
-// rdbufs in the engine thread so Stockfish's UCI loop talks to our
-// in-memory queue / output callback instead of the host's stdio. **Only
-// one Stockfish engine instance may be live in a process at a time** — a
-// second engine's rdbuf swap clobbers the first's, routing the first
-// engine's output to the second's callback and leaving the first one's
-// caller waiting forever for output that arrived on someone else's stream.
-// Worse: the streambufs are STACK LOCALS of `runEngine`, so when the
-// clobbered engine's loop exits, the survivor keeps reading a DANGLING
-// stack-allocated streambuf through `std::cin` — the 2026-07-01 crash
-// reports caught exactly that (getline/memchr walking a dead thread's
-// stack into a guard page under Swift Testing's default parallelism,
-// and on the stop() → start() restart overlap).
+// HISTORY: until 2026-12 this bridge ran Stockfish's own UCI loop and swapped
+// the process-global `std::cin` / `std::cout` stream buffers to reach it, so
+// only one engine could be live per process (a second engine's swap clobbered
+// the first: the 2026-07-01 crash, after which `sf_create` waited for the
+// previous engine to be destroyed). Each engine is now a SwiftStockfishCore
+// session that runs UCI commands itself and writes through a callback; no
+// stdio is touched, and sessions are independent.
 //
-// ENFORCED (2026-07-01): `sf_create` now blocks on a process-wide
-// lifecycle gate until the previous engine is FULLY destroyed (loop
-// joined, rdbufs restored). Overlapping instances serialize instead of
-// corrupting each other: parallel engine tests queue up, a restart's
-// create waits out the old engine's teardown, and concurrent probes on
-// Android line up behind one another. A leaked engine (create with no
-// destroy) makes the next create wait forever — a visible hang instead
-// of a heisencrash, and a bug in the caller by contract.
+// Two ways to create one:
+//   * `sf_create` keeps the old contract: at most one such engine per process;
+//     a second call blocks until the first is destroyed. Existing callers rely
+//     on that serialization (restart overlap, back-to-back tests), so it stays.
+//   * `sf_create_searcher` creates an independent searcher that never waits:
+//     any number may be live at once, alongside an `sf_create` engine. All of
+//     them share one read-only NNUE network.
 //
-// PORTABILITY: the former POSIX-pipe I/O (a `pipe()` pair + a reader thread
-// doing `read`/`write` on fds) has been replaced with an in-memory
-// `CommandQueue` for input and a direct callback for output (see
-// StockfishIO.h). The `std::cin/std::cout.rdbuf(...)` swap is unchanged — only
-// the two streambufs' backing store changed from fds to the queue/callback.
-// This removed the only OS-specific I/O the bridge owned and deleted the reader
-// thread entirely (output is now synchronous from the engine thread's `cout`).
+// Both kinds run the same code: one session thread per engine pops commands
+// from an in-memory queue and executes them; output is delivered synchronously
+// from the session thread or the search thread.
 
-using namespace Stockfish;
+namespace {
 
-static bool sfInitialized = false;
+// Process-wide gate for `sf_create` engines only: held from sf_create until
+// the END of sf_destroy. A condvar (not a bare mutex) because acquire and
+// release happen on different threads.
+std::mutex              gLifecycleMutex;
+std::condition_variable gLifecycleCV;
+bool                    gEngineLive = false;
 
-// Process-wide exclusive-instance gate (see the NOTE above): held from
-// sf_create until the END of sf_destroy. A condvar (not a bare mutex)
-// because acquire and release happen on different threads.
-static std::mutex gLifecycleMutex;
-static std::condition_variable gLifecycleCV;
-static bool gEngineLive = false;
+void acquire_exclusive_slot() {
+    std::unique_lock<std::mutex> lock(gLifecycleMutex);
+    gLifecycleCV.wait(lock, [] { return !gEngineLive; });
+    gEngineLive = true;
+}
 
-struct SFEngineImpl;
-
-// Reads from the in-memory CommandQueue, used as std::cin's streambuf on the
-// engine thread. `underflow` block-pops the next command; on shutdown the
-// queue returns EOF and the UCI loop exits.
-class QueueInputBuf : public std::streambuf {
-    SwiftStockfishIO::CommandQueue *queue;
-    std::string current;  // backing store for the current command (incl. '\n')
-public:
-    QueueInputBuf(SwiftStockfishIO::CommandQueue *q) : queue(q) {
-        setg(nullptr, nullptr, nullptr);
+void release_exclusive_slot() {
+    {
+        std::lock_guard<std::mutex> lock(gLifecycleMutex);
+        gEngineLive = false;
     }
-protected:
-    int_type underflow() override {
-        if (gptr() < egptr()) return traits_type::to_int_type(*gptr());
-        std::string cmd;
-        if (!queue->pop(cmd)) return traits_type::eof();  // shutdown -> EOF
-        current = std::move(cmd);
-        current += '\n';  // the UCI loop reads line-by-line via std::getline
-        char *base = current.data();
-        setg(base, base, base + current.size());
-        return traits_type::to_int_type(*gptr());
-    }
-};
-
-// Buffers engine output and delivers it to the host callback, used as
-// std::cout's streambuf on the engine thread. `overflow`/`xsputn` append to a
-// line buffer; on each '\n' the completed line is handed to `impl->callback`
-// directly — there is no reader thread and no pipe.
-class CallbackOutputBuf : public std::streambuf {
-    SFEngineImpl *impl;
-    std::string lineBuffer;
-    void flushLine();
-public:
-    CallbackOutputBuf(SFEngineImpl *i) : impl(i) {}
-protected:
-    int_type overflow(int_type ch) override {
-        if (ch != traits_type::eof()) {
-            char c = static_cast<char>(ch);
-            lineBuffer.push_back(c);
-            if (c == '\n') flushLine();
-        }
-        return ch;
-    }
-    std::streamsize xsputn(const char *s, std::streamsize n) override {
-        for (std::streamsize i = 0; i < n; ++i) {
-            char c = s[i];
-            lineBuffer.push_back(c);
-            if (c == '\n') flushLine();
-        }
-        return n;
-    }
-    int sync() override { return 0; }
-};
+    gLifecycleCV.notify_all();
+}
 
 struct SFEngineImpl {
     SwiftStockfishIO::CommandQueue inputQueue;
@@ -135,93 +73,75 @@ struct SFEngineImpl {
 #else
     std::thread engineThread;
 #endif
-    SFOutputCallback callback = nullptr;
-    const void *context = nullptr;
-    bool running = false;
-    std::mutex writeMutex;
-    std::string argv0;
+    SFOutputCallback callback  = nullptr;
+    const void*      context   = nullptr;
+    bool             exclusive = false;
+    std::mutex       writeMutex;
+    std::string      argv0;
 };
 
-// Deliver one complete output line (the trailing '\n' is dropped here, matching
-// the old reader thread, which split on '\n' and stripped a trailing '\r').
-void CallbackOutputBuf::flushLine() {
-    // lineBuffer ends in '\n'; drop it, plus a trailing '\r' if present.
-    if (!lineBuffer.empty() && lineBuffer.back() == '\n') lineBuffer.pop_back();
-    if (!lineBuffer.empty() && lineBuffer.back() == '\r') lineBuffer.pop_back();
-    if (!lineBuffer.empty() && impl->callback)
-        impl->callback(lineBuffer.c_str(), impl->context);
-    lineBuffer.clear();
-}
+// Splits one engine message into lines and hands each to the host callback,
+// exactly as the old std::cout streambuf did: the '\n' (and a '\r' before it)
+// is dropped, and empty lines are not delivered.
+void deliver_output(const char* text, std::size_t length, void* ctx) {
+    auto impl = static_cast<SFEngineImpl*>(ctx);
+    if (!impl->callback)
+        return;
 
-namespace {
+    std::string line;
+    auto        flush = [&] {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (!line.empty())
+            impl->callback(line.c_str(), impl->context);
+        line.clear();
+    };
 
-// The engine thread body, shared by both the Apple (pthread) and non-Apple
-// (std::thread) arms. Redirects cin/cout at the C++ stream level — does NOT
-// touch fd 0/1, so the test runner and Swift print() keep working normally —
-// then runs Stockfish's UCI loop until the input queue signals EOF.
-void runEngine(SFEngineImpl *impl) {
-    QueueInputBuf inputBuf(&impl->inputQueue);
-    CallbackOutputBuf outputBuf(impl);
-
-    auto oldCin = std::cin.rdbuf(&inputBuf);
-    auto oldCout = std::cout.rdbuf(&outputBuf);
-
-    char *argv0Ptr = impl->argv0.data();
-    char *argv[] = {argv0Ptr, nullptr};
-    // sf_19 moved argv parsing out of UCIEngine: the constructor was
-    // `UCIEngine(int argc, char** argv)` and is now `UCIEngine(CommandLine)`.
-    // The synthetic argv is unchanged and still the only channel telling the
-    // engine where the caller's NNUE net lives — `CommandLine` merely became
-    // the thing that carries it, and `Engine::binaryDirectory` is derived from
-    // it through `CommandLine::get_binary_directory`, which our
-    // 0003 patch keeps from discarding a directory-bearing argv[0] on Windows.
-    auto uci = std::make_unique<UCIEngine>(CommandLine(1, argv));
-    Tune::init(uci->engine_options());
-    uci->loop();
-
-    std::cin.rdbuf(oldCin);
-    std::cout.rdbuf(oldCout);
-}
-
-}  // namespace
-
-extern "C" {
-
-SFEngineRef sf_create(const char *nnueDir) {
-    // Wait for the previous engine (if any) to be fully torn down before
-    // touching the process-global cin/cout state. Blocks the calling
-    // thread — callers already invoke sf_create off the main thread.
+    for (std::size_t i = 0; i < length; ++i)
     {
-        std::unique_lock<std::mutex> lock(gLifecycleMutex);
-        gLifecycleCV.wait(lock, [] { return !gEngineLive; });
-        gEngineLive = true;
+        if (text[i] == '\n')
+            flush();
+        else
+            line.push_back(text[i]);
+    }
+    flush();
+}
+
+// The session thread body, shared by the Apple (pthread) and non-Apple
+// (std::thread) arms. Builds the searcher HERE, so its search threads are
+// created by (and inherit the QoS of) this thread, then executes commands
+// until `quit`, or until the queue is shut down (EOF reads as `quit`).
+void runEngine(SFEngineImpl* impl) {
+    auto session = SwiftStockfishCore::session_create(impl->argv0.c_str(), deliver_output, impl);
+
+    std::string cmd;
+    bool        running = true;
+    while (running)
+    {
+        if (!impl->inputQueue.pop(cmd))
+            cmd = "quit";
+        running = SwiftStockfishCore::session_execute(session, cmd.data(), cmd.size());
     }
 
-    auto impl = new SFEngineImpl();
+    SwiftStockfishCore::session_destroy(session);
+}
 
-    if (!sfInitialized) {
-        // sf_19 renamed the attack-table initialiser: `Bitboards::init()`
-        // became `Attacks::init()` when the magic/attack tables moved out of
-        // bitboard.h into attacks.h. Same one-time table build, same place in
-        // the sequence — Position::init() still depends on it having run.
-        Attacks::init();
-        Position::init();
-        sfInitialized = true;
-    }
+SFEngineRef create_engine(const char* nnueDir, bool exclusive) {
+    if (exclusive)
+        acquire_exclusive_slot();
 
-    // Build argv[0] so Stockfish's binaryDirectory points to the NNUE files
-    std::string argv0;
-    if (nnueDir && nnueDir[0]) {
-        argv0 = std::string(nnueDir) + "/stockfish";
-    } else {
-        argv0 = "stockfish";
-    }
-    impl->argv0 = argv0;
+    auto impl       = new SFEngineImpl();
+    impl->exclusive = exclusive;
 
-    impl->running = true;
+    // An argv[0] whose directory is the NNUE directory: Stockfish looks for
+    // the net in its binary directory.
+    if (nnueDir && nnueDir[0])
+        impl->argv0 = std::string(nnueDir) + "/stockfish";
+    else
+        impl->argv0 = "stockfish";
 
 #if defined(__APPLE__)
-    // Pin the engine thread (and any workers Stockfish spawns from it) to
+    // Pin the engine thread (and the search workers it creates) to
     // QOS_CLASS_UTILITY. Without this they inherit the QoS of whichever Swift
     // queue called `sf_create` — historically `.userInitiated` — which puts
     // the search workers at the same priority class as the SwiftUI main
@@ -239,69 +159,64 @@ SFEngineRef sf_create(const char *nnueDir) {
     pthread_attr_setstacksize(&attr, 4 * 1024 * 1024);
     pthread_attr_set_qos_class_np(&attr, QOS_CLASS_UTILITY, 0);
 
-    int threadCreateResult = pthread_create(&impl->engineThread, &attr, [](void *arg) -> void * {
-        runEngine(static_cast<SFEngineImpl *>(arg));
-        return nullptr;
-    }, impl);
+    int threadCreateResult = pthread_create(
+      &impl->engineThread, &attr,
+      [](void* arg) -> void* {
+          runEngine(static_cast<SFEngineImpl*>(arg));
+          return nullptr;
+      },
+      impl);
 
     pthread_attr_destroy(&attr);
 
-    if (threadCreateResult != 0) {
+    if (threadCreateResult != 0)
+    {
         // EAGAIN (thread exhaustion / memory pressure) etc.: no engine thread
         // exists, so returning this ref would hand back a live-looking engine
-        // that can never produce output — callers would burn their full
-        // ready-timeout before noticing. Fail the create instead: NULL is the
-        // bridge's create-failure convention (StockfishEngine.init? surfaces
-        // it as nil). MUST release the lifecycle gate here, exactly as
-        // sf_destroy does — a failed create that kept gEngineLive set would
-        // leak the one-live-engine slot and hang every later sf_create.
+        // that can never produce output. Fail the create instead (NULL is the
+        // bridge's create-failure convention), releasing the exclusive slot
+        // exactly as sf_destroy does so it cannot leak.
         delete impl;
-        {
-            std::lock_guard<std::mutex> lock(gLifecycleMutex);
-            gEngineLive = false;
-        }
-        gLifecycleCV.notify_one();
+        if (exclusive)
+            release_exclusive_slot();
         return nullptr;
     }
 #else
-    // Non-Apple: a plain std::thread engine thread. Stockfish's own internals
-    // already use std::thread off-Apple (thread_win32_osx.h), and there is no
-    // portable QoS equivalent, so we simply spawn the loop. Output is
-    // synchronous via the callback streambuf — there is no reader thread on any
-    // platform.
-    //
-    // std::thread's constructor throws std::system_error on resource
-    // exhaustion; uncaught it would propagate out of this extern "C" function
-    // and std::terminate the process. Convert it to the bridge's NULL-return
-    // failure convention instead, releasing the lifecycle gate exactly as
-    // sf_destroy does so a failed create cannot leak the one-live-engine slot.
-    try {
+    // Non-Apple: a plain std::thread. Its constructor throws std::system_error
+    // on resource exhaustion; uncaught it would std::terminate the host, so it
+    // becomes the NULL-return failure instead.
+    try
+    {
         impl->engineThread = std::thread([impl]() { runEngine(impl); });
-    } catch (const std::system_error &) {
+    } catch (const std::system_error&)
+    {
         delete impl;
-        {
-            std::lock_guard<std::mutex> lock(gLifecycleMutex);
-            gEngineLive = false;
-        }
-        gLifecycleCV.notify_one();
+        if (exclusive)
+            release_exclusive_slot();
         return nullptr;
     }
 #endif
 
-    return (SFEngineRef)impl;
+    return (SFEngineRef) impl;
 }
 
-void sf_destroy(SFEngineRef ref) {
-    if (!ref) return;
-    auto impl = (SFEngineImpl *)ref;
+}  // namespace
 
-    impl->running = false;
+extern "C" {
+
+SFEngineRef sf_create(const char* nnueDir) { return create_engine(nnueDir, true); }
+
+SFEngineRef sf_create_searcher(const char* nnueDir) { return create_engine(nnueDir, false); }
+
+void sf_destroy(SFEngineRef ref) {
+    if (!ref)
+        return;
+    auto impl = (SFEngineImpl*) ref;
 
     {
-        // Push the terminating "quit" and signal shutdown. The condvar wakes
-        // the engine thread's `underflow`: it pops "quit" (the UCI loop exits)
-        // and, once the queue drains, returns EOF — so the loop also exits even
-        // if the engine never consumes the command.
+        // Push the terminating "quit" and signal shutdown. The session thread
+        // pops "quit" (stopping any search) and exits; once the queue drains
+        // it reads EOF, which is also "quit".
         std::lock_guard<std::mutex> lock(impl->writeMutex);
         impl->inputQueue.push("quit");
         impl->inputQueue.shutdown();
@@ -315,31 +230,30 @@ void sf_destroy(SFEngineRef ref) {
         impl->engineThread.join();
 #endif
 
+    const bool exclusive = impl->exclusive;
     delete impl;
 
-    // Loop joined, rdbufs restored, impl freed — release the lifecycle
-    // gate so a waiting sf_create can proceed against clean global state.
-    {
-        std::lock_guard<std::mutex> lock(gLifecycleMutex);
-        gEngineLive = false;
-    }
-    gLifecycleCV.notify_one();
+    // Search stopped, threads joined, impl freed: let a waiting sf_create in.
+    if (exclusive)
+        release_exclusive_slot();
 }
 
-void sf_set_output_callback(SFEngineRef ref, SFOutputCallback callback, const void *context) {
-    if (!ref) return;
-    auto impl = (SFEngineImpl *)ref;
+void sf_set_output_callback(SFEngineRef ref, SFOutputCallback callback, const void* context) {
+    if (!ref)
+        return;
+    auto impl      = (SFEngineImpl*) ref;
     impl->callback = callback;
-    impl->context = context;
+    impl->context  = context;
 }
 
-void sf_send_command(SFEngineRef ref, const char *command) {
+void sf_send_command(SFEngineRef ref, const char* command) {
     // Guard the raw C ABI: a NULL `command` would make `std::string(command)`
     // undefined behaviour (a crash); a NULL `ref` is a no-op. The Swift
     // StockfishEngine wrapper never trips these, but a direct CStockfish consumer
     // can — see the exactly-once / no-concurrent-use contract in StockfishBridge.h.
-    if (!ref || !command) return;
-    auto impl = (SFEngineImpl *)ref;
+    if (!ref || !command)
+        return;
+    auto                        impl = (SFEngineImpl*) ref;
     std::lock_guard<std::mutex> lock(impl->writeMutex);
     impl->inputQueue.push(std::string(command));
 }
@@ -350,4 +264,9 @@ bool sf_wait_idle(int timeoutMs) {
                                  [] { return !gEngineLive; });
 }
 
+size_t sf_network_loads_total(void) { return SwiftStockfishCore::network_loads_total(); }
+
+size_t sf_networks_live(void) { return SwiftStockfishCore::networks_live(); }
+
+uint64_t sf_networks_content_hash(void) { return SwiftStockfishCore::networks_content_hash(); }
 }

@@ -2,8 +2,8 @@
 //  StockfishEngine.swift
 //  SwiftStockfish
 //
-//  A clean Swift wrapper over the C bridge in CStockfish. The bridge drives
-//  Stockfish's UCI loop on a background thread and delivers each output line
+//  A clean Swift wrapper over the C bridge in CStockfish. The bridge runs a
+//  Stockfish searcher on a background thread and delivers each UCI output line
 //  via a C callback; this class turns that into an `AsyncStream<String>` and
 //  exposes a `send(_:)` for UCI commands.
 //
@@ -26,23 +26,56 @@ import CStockfish
 ///   instead, but the pre-flight only passes if the directory is already
 ///   correct. Run ``StockfishNetworkLoader/ensure(in:progress:)`` first.
 ///
-/// - Important: Only ONE `StockfishEngine` may be alive in a process at a time.
-///   The bridge swaps the process-global `std::cin`/`std::cout` stream buffers
-///   so Stockfish talks to an in-memory command queue and output callback.
-///   Since 2026-07-01 the bridge
-///   ENFORCES this with a lifecycle gate: creating a second engine BLOCKS the
-///   calling thread until the first is fully destroyed — so never create an
-///   engine on the main thread/actor, and always tear engines down (a leaked
-///   engine hangs the next create forever). ``shutdown()`` joins the engine
-///   threads; call it off-main too.
+/// - Important: Choose the ``Concurrency`` at creation. An ``Concurrency/exclusive``
+///   engine (the default, and the only kind before 2026-12) is one of at most
+///   one per process: creating a second BLOCKS the calling thread until the
+///   first is fully destroyed — so never create one on the main thread/actor,
+///   and always tear engines down (a leaked exclusive engine hangs the next
+///   exclusive create forever). A ``Concurrency/independent`` engine never
+///   waits: any number can search at once, each with its own options, hash
+///   table and threads, sharing one read-only NNUE network (loaded once, freed
+///   with the last engine). ``shutdown()`` joins the engine threads; call it
+///   off-main too.
 public final class StockfishEngine: @unchecked Sendable {
+
+    /// Whether this engine shares the process with other engines.
+    public enum Concurrency: Sendable {
+        /// At most one exclusive engine is live per process; creating another
+        /// waits until the previous one is destroyed. Independent engines do
+        /// not count against it.
+        case exclusive
+        /// Never waits for, and never blocks, any other engine. Use one per
+        /// position for parallel analysis (with `Threads 1` each).
+        case independent
+    }
+
+    /// Network sharing counters for this process, for tests and diagnostics.
+    public struct NetworkDiagnostics: Sendable, Equatable {
+        /// Networks read from disk since the process started.
+        public let loadsTotal: Int
+        /// Networks in memory now (one per net directory in use).
+        public let live: Int
+        /// Hash of the contents of every live network; 0 when none is live.
+        public let contentHash: UInt64
+    }
+
+    /// Current ``NetworkDiagnostics``. Computing `contentHash` reads every
+    /// live network once, so this is not free.
+    public static var networkDiagnostics: NetworkDiagnostics {
+        NetworkDiagnostics(
+            loadsTotal: Int(sf_network_loads_total()),
+            live: Int(sf_networks_live()),
+            contentHash: sf_networks_content_hash()
+        )
+    }
 
     /// Monotonic elapsed times for the work completed by the initializer.
     /// These exclude the subsequent UCI handshake and search.
     public struct StartupTimings: Sendable {
         /// Reading and validating the required network files, including cache lookup.
         public let networkVerificationSeconds: TimeInterval
-        /// Creating the native bridge, including its engine lifecycle gate.
+        /// Creating the native bridge, including the exclusive-engine gate
+        /// when the engine is ``Concurrency/exclusive``.
         public let bridgeCreationSeconds: TimeInterval
     }
 
@@ -82,10 +115,13 @@ public final class StockfishEngine: @unchecked Sendable {
     ///   required `nn-*.nnue` networks (see ``StockfishNetworks/required``).
     ///   The bridge passes this to Stockfish as its binary directory so the
     ///   engine resolves the nets from here.
+    /// - Parameter concurrency: ``Concurrency/exclusive`` (the default) keeps
+    ///   the one-engine-per-process contract; ``Concurrency/independent``
+    ///   creates a searcher that runs alongside any others.
     ///
     /// - Returns: `nil` if the bridge could not start the engine (e.g. its
     ///   engine thread could not be created under resource exhaustion).
-    public init?(networkDirectory: URL) {
+    public init?(networkDirectory: URL, concurrency: Concurrency = .exclusive) {
         var continuation: AsyncStream<String>.Continuation!
         self._output = AsyncStream(bufferingPolicy: .unbounded) { cont in
             continuation = cont
@@ -105,7 +141,13 @@ public final class StockfishEngine: @unchecked Sendable {
         }
 
         let bridgeStart = DispatchTime.now().uptimeNanoseconds
-        guard let ref = networkDirectory.path.withCString({ sf_create($0) }) else {
+        let created = networkDirectory.path.withCString { path in
+            switch concurrency {
+            case .exclusive: sf_create(path)
+            case .independent: sf_create_searcher(path)
+            }
+        }
+        guard let ref = created else {
             // No engine was created, so finish the (empty) stream.
             continuation.finish()
             return nil
@@ -146,9 +188,9 @@ public final class StockfishEngine: @unchecked Sendable {
         defer { teardownLock.unlock() }
         guard !isShutdown else { return }
         isShutdown = true
-        // sf_destroy sends "quit", joins the engine thread, frees
-        // the bridge, and releases the process-wide lifecycle gate. After it
-        // returns no further callbacks can fire.
+        // sf_destroy sends "quit", joins the engine thread, frees the
+        // bridge, and (for an exclusive engine) releases the process-wide
+        // gate. After it returns no further callbacks can fire.
         sf_destroy(engine)
         continuation.finish()
     }

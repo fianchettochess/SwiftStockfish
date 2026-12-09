@@ -103,7 +103,8 @@ engine.send("go depth 18")
 A single output loop should own the stream for the engine's entire lifetime.
 
 The explicit teardown method is `shutdown()`: it sends the bridge teardown, joins the
-engine and reader threads, frees the bridge, releases the process-wide lifecycle gate,
+engine and search threads, frees the bridge, releases the exclusive-engine gate (for
+an exclusive engine),
 and finishes `output`. It is idempotent and `deinit` calls it automatically, but
 prefer calling `shutdown()` yourself from a background context so the thread-join
 doesn't fall on the main actor:
@@ -126,11 +127,17 @@ Two constraints govern the engine lifecycle:
   loader first. Driving the raw `CStockfish` bridge yourself has no such guard:
   Stockfish calls `exit(EXIT_FAILURE)` in `verify_networks()` on the first
   `go`/`ucinewgame`, terminating the entire host process.
-- **One engine per process** — the bridge enforces this with a lifecycle gate.
-  Creating a second engine **blocks the calling thread** until the first is fully
+- **One exclusive engine per process** — creating a second engine with the default
+  `concurrency: .exclusive` **blocks the calling thread** until the first is fully
   destroyed. This is a deadlock risk if done on the main thread/actor. Create and
-  tear down engines off-main, and always `shutdown()` or fully release an engine
-  before creating another.
+  tear down engines off-main, and always `shutdown()` or fully release an exclusive
+  engine before creating another.
+- **Independent searchers** — `StockfishEngine(networkDirectory:concurrency: .independent)`
+  never waits. Each has its own options, position, hash table and threads; all
+  share one read-only NNUE network per net directory, loaded once and freed with
+  the last engine using it. A `Threads 1`, fixed-node search gives the same result
+  alone or beside other searchers. `SyzygyPath` is process-wide: setting it waits
+  until no engine is searching.
 
 ## The low-level C bridge
 
@@ -141,17 +148,18 @@ call the bridge yourself. It exposes a small `extern "C"` surface:
 typedef const void *SFEngineRef;
 typedef void (*SFOutputCallback)(const char *line, const void *context);
 
-SFEngineRef sf_create(const char *nnueDir);
+SFEngineRef sf_create(const char *nnueDir);           // exclusive
+SFEngineRef sf_create_searcher(const char *nnueDir);  // independent
 void        sf_set_output_callback(SFEngineRef engine, SFOutputCallback cb, const void *ctx);
 void        sf_send_command(SFEngineRef engine, const char *command);
 void        sf_destroy(SFEngineRef engine);
 bool        sf_wait_idle(int timeoutMs);
 ```
 
-`StockfishEngine` is a thin Swift layer over the first four functions,
+`StockfishEngine` is a thin Swift layer over the first five functions,
 handling the callback-to-stream bridging on your behalf. `sf_wait_idle` is intended
 for custom-lifecycle consumers (e.g. test harnesses) that run engine lifecycles
-back-to-back: it blocks until the process-wide lifecycle gate is free (no engine
-alive), returning `true` if the gate freed within `timeoutMs` or `false` on timeout.
+back-to-back: it blocks until the exclusive-engine gate is free (no `sf_create`
+engine alive; independent searchers do not hold it), returning `true` if the gate freed within `timeoutMs` or `false` on timeout.
 This keeps the next engine's ready-timeout budget from silently absorbing the previous
 engine's teardown latency.

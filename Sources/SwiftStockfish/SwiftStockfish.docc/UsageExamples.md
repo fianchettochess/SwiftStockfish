@@ -6,7 +6,8 @@ SwiftStockfish API.
 ## Overview
 
 These examples rely on two requirements: the NNUE nets must be valid *before* the
-engine is created, and only one ``StockfishEngine`` may be alive per process.
+engine is created, and only one *exclusive* ``StockfishEngine`` may be alive per process
+(``StockfishEngine/Concurrency/independent`` engines have no such limit).
 Each example reads from ``StockfishEngine/output`` and writes with
 ``StockfishEngine/send(_:)``.
 
@@ -185,18 +186,20 @@ guard let engine = StockfishEngine(networkDirectory: dir) else { return }
 
 ## Tear Down
 
-``StockfishEngine/quit()`` asks the UCI loop to exit. Teardown also happens
+``StockfishEngine/quit()`` asks the engine to exit. Teardown also happens
 automatically when the last reference is released.
 
 ```swift
-engine.quit()      // ask the UCI loop to exit; teardown also happens on release
+engine.quit()      // ask the engine to exit; teardown also happens on release
 ```
 
-> Warning: **One engine per process.** The bridge enforces the single-instance
-> rule with a lifecycle gate: creating a second ``StockfishEngine`` blocks the
-> calling thread until the first is fully torn down. Create and tear down engines
-> off the main thread/actor, and always shut one engine down before creating
-> another — a leaked engine hangs the next create forever.
+> Warning: **One exclusive engine per process.** A ``StockfishEngine`` created
+> with the default ``StockfishEngine/Concurrency/exclusive`` blocks the calling
+> thread until any previous exclusive engine is fully torn down. Create and tear
+> down engines off the main thread/actor, and always shut an exclusive engine
+> down before creating another — a leaked one hangs the next create forever.
+> Engines created with ``StockfishEngine/Concurrency/independent`` never wait:
+> any number can search at once, sharing one read-only NNUE network.
 
 ## See Also
 

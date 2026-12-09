@@ -9,7 +9,9 @@ distributed under the GNU General Public License, version 3. Its copyright and l
 
 The vendored tree omits the upstream command-line entry point and build file,
 adds the bridge/configuration needed by this package, and applies the documented
-changes in [`Tools/patches`](Tools/patches). The complete corresponding source
+changes in [`Tools/patches`](Tools/patches). The searcher in
+`Sources/CStockfish/searcher/SearcherCore.cpp` is adapted from Stockfish's
+`engine.cpp` and `uci.cpp` and carries the same license. The complete corresponding source
 and the script used to build `Stockfish.xcframework` are included in this
 repository. Because SwiftStockfish ships and links Stockfish, the package as a
 whole is distributed under GPL-3.0; see [`LICENSE`](LICENSE).

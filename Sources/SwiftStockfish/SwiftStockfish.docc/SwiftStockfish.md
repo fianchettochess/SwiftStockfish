@@ -8,8 +8,8 @@ A Swift Package Manager wrapper around the Stockfish chess engine: a clean
 `SwiftStockfish` drives the [Stockfish](https://stockfishchess.org) engine from
 Swift. On **Apple** platforms the engine links a prebuilt, multi-arch
 `Stockfish.xcframework`; on **Linux** and **Android** the same Stockfish source is
-compiled from source. Either way a small C++ bridge runs Stockfish's UCI loop
-over an in-process queue, and the Swift surface is identical on every platform.
+compiled from source. Either way a small C++ bridge runs Stockfish searchers
+that speak UCI over an in-process queue, and the Swift surface is identical on every platform.
 
 This package wraps **Stockfish source version 18** and ships under **GPL-3.0**
 (because it links Stockfish). It exposes two pieces:
@@ -31,11 +31,13 @@ This package wraps **Stockfish source version 18** and ships under **GPL-3.0**
 > ``StockfishNetworkLoader/ensure(in:progress:)`` into the engine's network
 > directory first. Raw `CStockfish` consumers get no preflight.
 
-> Warning: **One engine per process.** The bridge enforces the single-instance
-> rule with a lifecycle gate: creating a second ``StockfishEngine`` blocks the
-> calling thread until the first is fully torn down. Create and tear down engines
-> off the main thread/actor, and always shut one engine down before creating
-> another — a leaked engine hangs the next create forever.
+> Warning: **One exclusive engine per process.** A ``StockfishEngine`` created
+> with the default ``StockfishEngine/Concurrency/exclusive`` blocks the calling
+> thread until any previous exclusive engine is fully torn down. Create and tear
+> down engines off the main thread/actor, and always shut an exclusive engine
+> down before creating another — a leaked one hangs the next create forever.
+> Engines created with ``StockfishEngine/Concurrency/independent`` never wait:
+> any number can search at once, sharing one read-only NNUE network.
 
 ### Example
 

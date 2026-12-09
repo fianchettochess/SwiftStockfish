@@ -33,7 +33,7 @@ import FoundationNetworking
 /// A manifest-derived directory keeps different Stockfish/network revisions
 /// isolated. `ensure(in:)` still validates the full pinned SHA-256 of every
 /// cached file before either test creates an engine.
-private enum SharedNNUEFixture {
+enum SharedNNUEFixture {
     static let directory: Task<URL, any Error> = Task {
         let fileManager = FileManager.default
         // SWIFTSTOCKFISH_NNUE_CACHE lets a CI job put the cache where its

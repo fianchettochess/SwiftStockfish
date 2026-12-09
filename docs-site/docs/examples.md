@@ -143,8 +143,8 @@ import SwiftStockfish
 ## Tear down
 
 Call `shutdown()` from a background context to explicitly destroy the engine — it
-joins the engine and reader threads, frees the bridge, and releases the process-wide
-lifecycle gate:
+joins the engine and search threads, frees the bridge, and (for an exclusive engine)
+releases the process-wide gate:
 
 ```swift
 // From a background Task or off-main context — never from the main actor.
@@ -157,7 +157,7 @@ threads, free the bridge, or release the lifecycle gate. Using `quit()` alone as
 teardown keeps the gate held and causes the next `StockfishEngine(...)` to block
 indefinitely.
 
-Only **one engine per process** is supported. The bridge enforces this with a
-lifecycle gate: creating a second engine **blocks the calling thread** until the first
-is fully torn down. Create and tear down engines off the main thread/actor, and always
+Only **one exclusive engine per process** is supported: creating a second
+exclusive engine **blocks the calling thread** until the first is fully torn down.
+Independent searchers (`concurrency: .independent`) have no such limit. Create and tear down engines off the main thread/actor, and always
 `shutdown()` or release the first engine before creating another.

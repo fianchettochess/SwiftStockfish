@@ -112,9 +112,26 @@ engine.quit()
 // Releasing the last reference tears the bridge down; no further output arrives.
 ```
 
-Two rules are mandatory: **one engine per process**, and **the NNUE nets must be
-valid before the engine is created**. Both are process-fatal if violated, not
-recoverable Swift errors.
+Two rules are mandatory: **one exclusive engine per process** (a second exclusive
+create waits for the first to be destroyed), and **the NNUE nets must be valid
+before the engine is created** (a missing net is process-fatal at the first
+search, not a recoverable Swift error).
+
+## Several searchers
+
+Pass `concurrency: .independent` to create a searcher that runs alongside any
+others. Each has its own options, position, hash table and threads; all share
+one read-only NNUE network per net directory, loaded once and freed with the
+last engine that uses it. With `Threads 1` and a node limit, a search gives the
+same result whether it runs alone or beside other searchers.
+
+```swift
+let a = StockfishEngine(networkDirectory: netsDir, concurrency: .independent)
+let b = StockfishEngine(networkDirectory: netsDir, concurrency: .independent)
+```
+
+Syzygy tablebases are process-wide: `setoption name SyzygyPath` on any engine
+waits until no engine is searching, then applies to all of them.
 
 ## The low-level C bridge
 
@@ -122,11 +139,12 @@ To manage the engine directly, depend on the `CStockfish` product and call the
 bridge yourself. It exposes a small `extern "C"` surface:
 
 ```c
-SFEngineRef sf_create(const char *nnueDir);
+SFEngineRef sf_create(const char *nnueDir);           // exclusive
+SFEngineRef sf_create_searcher(const char *nnueDir);  // independent
 void        sf_set_output_callback(SFEngineRef engine, SFOutputCallback cb, const void *ctx);
 void        sf_send_command(SFEngineRef engine, const char *command);
 void        sf_destroy(SFEngineRef engine);
 ```
 
-``StockfishEngine`` is a thin Swift layer over exactly these four functions,
+``StockfishEngine`` is a thin Swift layer over exactly these functions,
 handling the callback and stream bridging on your behalf.

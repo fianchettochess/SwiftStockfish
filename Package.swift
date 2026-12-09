@@ -32,19 +32,19 @@
 //     this package builds for every supported arch, not just arm64.
 //
 //   * The `CStockfish` target is now BRIDGE-ONLY: it compiles just the small
-//     C++ bridge (`StockfishBridge.cpp`) that drives Stockfish's UCI loop
-//     over in-process pipes, and links the engine binary for symbols. The
-//     Stockfish C++ source still lives under `stockfish/` — its HEADERS are on
-//     the bridge's header search path (so `#include "uci.h"` etc. resolve), and
-//     its `.cpp` are kept for GPL source-availability but EXCLUDED from
+//     C++ bridge (`StockfishBridge.cpp`: engine threads, command queue, C API)
+//     and links the engine binary for symbols. The bridge includes no engine
+//     header: it reaches the engine-side searcher (`searcher/SearcherCore.cpp`,
+//     built INTO the binary with the engine's SIMD flags) only through
+//     `SearcherCore.h`. The Stockfish C++ source still lives under
+//     `stockfish/`, and its `.cpp` (and the searcher's) are kept for GPL source-availability but EXCLUDED from
 //     compilation (the engine binary already contains them). The
 //     `SwiftStockfish` target is the Swift-facing API + NNUE loader.
 //
 //   * VERSION-PUBLISHABLE: the bridge target carries NO `.unsafeFlags`. The
 //     SIMD/NNUE configuration that previously required a force-included prefix
-//     header now lives inside the binary; the bridge gets its config via a
-//     plain `#include "StockfishConfig.h"` (a source include, not a compiler
-//     flag) on its first line. With no `.unsafeFlags`, this package can be
+//     header now lives inside the binary, and the bridge includes no engine
+//     header, so it needs no SIMD configuration at all. With no `.unsafeFlags`, this package can be
 //     consumed as a version-pinned remote dependency once the binaryTarget is
 //     hosted remotely.
 //
@@ -124,12 +124,12 @@ engineTargets = [
         // Swift module's C interface.
         publicHeadersPath: "include",
         cxxSettings: [
-            // The target root, so the bridge's `#include "StockfishConfig.h"`
-            // (a plain source include, not a force-include flag) resolves.
-            // Paths are relative to the target directory.
+            // The target root, so the bridge's `#include "SearcherCore.h"`
+            // resolves. Paths are relative to the target directory.
             .headerSearchPath("."),
-            // Let the bridge resolve its `#include "bitboard.h"`-style
-            // includes against the engine's kept headers.
+            // The engine's kept headers. The bridge itself no longer includes
+            // any (see SearcherCore.h); kept so the target's header search
+            // matches the source arm's.
             .headerSearchPath("stockfish"),
             .define("NDEBUG", .when(configuration: .release)),
         ]
@@ -139,8 +139,9 @@ engineTargets = [
 // NON-APPLE (Linux / Windows / Android / …) OR a forced source build — compile
 // the engine FROM SOURCE plus the bridge in ONE target. No `sources:` is set, so
 // SwiftPM compiles every `.cpp` it finds under the target directory: the bridge
-// (`StockfishBridge.cpp`) AND all 23 engine translation units under
-// `stockfish/` (the exact set Tools/build-xcframework.sh enumerates). There is
+// (`StockfishBridge.cpp`), the engine-side searcher (`searcher/`) AND the
+// engine translation units under `stockfish/` (the exact set
+// Tools/build-xcframework.sh enumerates). There is
 // no binaryTarget on these platforms.
 engineTargets = [
     .target(
@@ -211,7 +212,7 @@ let package = Package(
             targets: ["SwiftStockfish"]
         ),
         // The low-level C/C++ bridge (sf_create / sf_send_command / …),
-        // for consumers that want to drive the UCI loop with their own engine
+        // for consumers that want to drive UCI engines with their own engine
         // lifecycle rather than the Swift wrapper. (Fianchetto uses this to
         // keep its existing start/stop generation logic during validation.)
         .library(

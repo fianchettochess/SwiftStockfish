@@ -92,6 +92,11 @@ mkdir -p "$XCF_DIR"
 # Translation units (relative paths under stockfish/; none contain spaces).
 CPP=()
 while IFS= read -r f; do CPP+=("$f"); done < <(cd "$SRC" && find . -name "*.cpp" | sort)
+# Plus the package's engine-side searcher (Sources/CStockfish/searcher). It is
+# engine code, so it must be built with the engine's SIMD flags and ship inside
+# this binary; the SwiftPM bridge only reaches it through SearcherCore.h. The
+# non-Apple source target picks it up on its own (it compiles every .cpp).
+while IFS= read -r f; do CPP+=("../searcher/$f"); done < <(cd "$CONFIG_DIR/searcher" && find . -name "*.cpp" | sed 's|^\./||' | sort)
 echo "Translation units: ${#CPP[@]}"
 
 # build_arch <sdk> <arch> <min-flag>  ->  prints the produced static-lib path
