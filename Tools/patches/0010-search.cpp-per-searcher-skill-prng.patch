@@ -1,0 +1,23 @@
+--- a/search.cpp
++++ b/search.cpp
+@@ -2062,7 +2062,19 @@
+ // RootMoves using a statistical rule dependent on 'level'.
+ // Idea by Heinz van Saanen.
+ Move Skill::pick_best(const RootMoves& rootMoves, usize multiPV) {
+-    static PRNG rng(now());  // PRNG sequence should be non-deterministic
++    /*
++      Modified for SwiftStockfish, 2026-12-09 (GPLv3 5(a) modification notice).
++
++      Change relative to upstream Stockfish sf_19: the generator is
++      `thread_local` instead of one process-wide static. Only a searcher's main
++      search thread calls pick_best, so each of SwiftStockfish's in-process
++      searchers draws from its own generator, and concurrent searchers no
++      longer race on it. The seed mixes in the thread's own address so two
++      searchers starting in the same millisecond draw differently.
++    */
++    thread_local char tag;
++    thread_local PRNG rng((u64(now()) ^ u64(reinterpret_cast<std::uintptr_t>(&tag)))
++                          | 1);  // PRNG sequence should be non-deterministic
+ 
+     // With tablebases at the root, rootMoves are ordered by tbRank rather
+     // than by score, so compute the score range explicitly to keep 'delta'

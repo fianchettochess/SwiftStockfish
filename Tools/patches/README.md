@@ -85,6 +85,11 @@ after it syncs the upstream `src/`. Each is a GPLv3 §5(a)-noticed modification:
   `static lastInfoTime` (the once-a-second `dbg_print` throttle) a relaxed atomic.
   Concurrent searchers' main threads all reach it; a plain static is a data race.
   It never influences the search.
+- `0010-search.cpp-per-searcher-skill-prng.patch` — make `Skill::pick_best`'s
+  generator `thread_local` instead of one process-wide `static PRNG`. Only a
+  searcher's main search thread calls it, so each in-process searcher draws from
+  its own generator (seeded from the time and the thread), and concurrent
+  searchers playing at a reduced Skill Level no longer race on it.
 
 The package also carries one Stockfish-derived file outside this tree:
 `Sources/CStockfish/searcher/SearcherCore.cpp`, upstream's `Engine` and
