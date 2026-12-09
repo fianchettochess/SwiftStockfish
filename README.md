@@ -55,7 +55,7 @@ The package is distributed under **GPL-3.0** because it ships Stockfish. See
 Add SwiftStockfish to your package dependencies:
 
 ```swift
-.package(url: "https://github.com/fianchettochess/SwiftStockfish.git", from: "19.0.7")
+.package(url: "https://github.com/fianchettochess/SwiftStockfish.git", from: "19.0.9")
 ```
 
 Package versions track the wrapped Stockfish version. Stockfish 19 maps to the
@@ -101,9 +101,9 @@ engine.send("go depth 20")
 For startup diagnostics, `engine.startupTimings` reports monotonic elapsed
 seconds for `networkVerificationSeconds` and `bridgeCreationSeconds`. The
 first includes the full network integrity check (or a successful in-process
-cache lookup); the second includes the native bridge's exclusive-engine gate (exclusive
-engines only). UCI
-handshake and search time are measured separately by the caller. These values
+cache lookup); the second includes the native bridge's exclusive-engine gate
+(exclusive engines only). UCI handshake and search time are measured
+separately by the caller. These values
 are available after successful creation and do not alter verification or caching.
 
 > [!WARNING]
@@ -197,7 +197,7 @@ engine, the loader verifies the full pinned SHA-256 digest of the cached
 network. The first run downloads about 94 MB; later runs reuse valid files.
 
 **Release verification runs the live suite, never the default one alone.** The
-pre-tag checks on macOS and in Docker Linux both set `SWIFTSTOCKFISH_INTEGRATION=1`
+pre-release checks on macOS and in Docker Linux both set `SWIFTSTOCKFISH_INTEGRATION=1`
 and point `SWIFTSTOCKFISH_NNUE_CACHE` at a directory holding the verified net
 (the loader re-checks its pinned SHA-256 and downloads nothing when it matches).
 Without them the multi-searcher, parity and lifecycle tests are skipped and
