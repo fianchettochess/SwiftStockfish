@@ -33,9 +33,9 @@ typedef void (*SFOutputCallback)(const char *line, const void *context);
 //     option unchanged` and keeps the option's value.
 //   * One `sf_send_command` string may hold several '\n'-separated command
 //     lines; they run in order. Lines after a `quit` are dropped.
-//   * Malformed input that upstream Stockfish treats as fatal (an illegal
-//     `position`, a bad `go` argument) still ends the whole process, every
-//     engine included.
+//   * Malformed input (an illegal `position` FEN/move, a bad `go` argument,
+//     or a failed `flip`/`perft`) emits `info string ERROR: ...` and drops the
+//     offending command without terminating the host process (`Fianchetto-a4jxp`).
 //   * Call `sf_destroy` EXACTLY ONCE per successful create. A second
 //     `sf_destroy`, or any `sf_send_command` / `sf_set_output_callback` after
 //     `sf_destroy`, is undefined behaviour (use-after-free) — the returned

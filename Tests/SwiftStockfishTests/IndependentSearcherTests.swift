@@ -384,6 +384,25 @@ extension StockfishEngineIntegrationTests {
         let lines = try await exclusiveTranscript.lines(after: 0, until: { $0 == "readyok" }, timeout: 30)
         #expect(!lines.contains(refusal))
     }
+
+    /// GATES Fianchetto-a4jxp: malformed UCI (`position` with illegal move or
+    /// invalid `go` argument) must emit `info string ERROR:` and keep the host
+    /// process and searcher alive so a following `isready` returns `readyok`.
+    @Test("malformed position and go commands emit info string ERROR without exiting process")
+    func malformedCommandsEmitErrorAndKeepProcessAlive() async throws {
+        let dir = try await SharedNNUEFixture.directory.value
+        let (engine, transcript) = try makeSearcher(dir)
+        defer { engine.shutdown() }
+
+        let start = transcript.count
+        engine.send("position startpos moves e2e5")
+        engine.send("go depth notanumber")
+        engine.send("isready")
+        let lines = try await transcript.lines(after: start, until: { $0 == "readyok" }, timeout: 30)
+        let errors = lines.filter { $0.hasPrefix("info string ERROR:") }
+        #expect(errors.count >= 2, "Expected error lines for illegal position and bad go, got: \(lines)")
+        #expect(lines.last == "readyok")
+    }
 }
 
 final class ManagedFlag: @unchecked Sendable {

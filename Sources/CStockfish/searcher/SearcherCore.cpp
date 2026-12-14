@@ -749,7 +749,7 @@ class Session {
     void               position(std::istringstream& is);
     void               setoption(std::istringstream& is);
     u64                perft(const Search::LimitsType&);
-    Search::LimitsType parse_limits(std::istream& is);
+    std::optional<Search::LimitsType> parse_limits(std::istream& is);
 
     void on_update_no_moves(const Searcher::InfoShort& info);
     void on_update_full(const Searcher::InfoFull& info, bool showWDL);
@@ -758,7 +758,7 @@ class Session {
 
     void init_search_update_listeners();
 
-    [[noreturn]] void terminate_on_critical_error(const std::string& message);
+    void report_command_error(const std::string& message);
 
     OutputFn      output;
     void*         context;
@@ -915,7 +915,7 @@ bool Session::execute(const std::string& cmd) {
     else if (token == "flip")
     {
         if (auto err = engine.flip())
-            terminate_on_critical_error(err->what());
+            report_command_error(err->what());
     }
     else if (token == "bench")
         bench(is);
@@ -952,7 +952,7 @@ bool Session::execute(const std::string& cmd) {
     return token != "quit";
 }
 
-Search::LimitsType Session::parse_limits(std::istream& is) {
+std::optional<Search::LimitsType> Session::parse_limits(std::istream& is) {
     Search::LimitsType limits;
     std::string        token;
 
@@ -993,7 +993,10 @@ Search::LimitsType Session::parse_limits(std::istream& is) {
             limits.ponderMode = true;
 
         if (is.fail())
-            terminate_on_critical_error("Invalid argument for '" + token + "'");
+        {
+            report_command_error("Invalid argument for '" + token + "'");
+            return std::nullopt;
+        }
     }
 
     return limits;
@@ -1001,12 +1004,14 @@ Search::LimitsType Session::parse_limits(std::istream& is) {
 
 void Session::go(std::istringstream& is) {
 
-    Search::LimitsType limits = parse_limits(is);
+    auto limits = parse_limits(is);
+    if (!limits)
+        return;
 
-    if (limits.perft)
-        perft(limits);
+    if (limits->perft)
+        perft(*limits);
     else
-        engine.go(limits);
+        engine.go(*limits);
 }
 
 void Session::bench(std::istream& args) {
@@ -1038,13 +1043,15 @@ void Session::bench(std::istream& args) {
                       << std::endl;
             if (token == "go")
             {
-                Search::LimitsType limits = parse_limits(is);
+                auto limits = parse_limits(is);
+                if (!limits)
+                    continue;
 
-                if (limits.perft)
-                    nodesSearched = perft(limits);
+                if (limits->perft)
+                    nodesSearched = perft(*limits);
                 else
                 {
-                    engine.go(limits);
+                    engine.go(*limits);
                     engine.wait_for_search_finished();
                 }
 
@@ -1116,10 +1123,12 @@ void Session::benchmark(std::istream& args) {
             // One new line is produced by the search, so omit it here
             std::cerr << "\rWarmup position " << cnt++ << '/' << NUM_WARMUP_POSITIONS;
 
-            Search::LimitsType limits = parse_limits(is);
+            auto limits = parse_limits(is);
+            if (!limits)
+                continue;
 
             // Run with silenced network verification
-            engine.go(limits);
+            engine.go(*limits);
             engine.wait_for_search_finished();
         }
         else if (token == "position")
@@ -1184,10 +1193,12 @@ void Session::benchmark(std::istream& args) {
             // One new line is produced by the search, so omit it here
             std::cerr << "\rPosition " << cnt++ << '/' << numGoCommands;
 
-            Search::LimitsType limits = parse_limits(is);
+            auto limits = parse_limits(is);
+            if (!limits)
+                continue;
 
             // Run with silenced network verification
-            engine.go(limits);
+            engine.go(*limits);
             engine.wait_for_search_finished();
 
             updateHashfullReadings();
@@ -1286,7 +1297,10 @@ u64 Session::perft(const Search::LimitsType& limits) {
     auto result = engine.perft(engine.fen(), limits.perft, engine.get_options()["UCI_Chess960"],
                                [this](const std::string& line) { emit(line + "\n"); });
     if (auto err = std::get_if<PositionSetError>(&result))
-        terminate_on_critical_error(err->what());
+    {
+        report_command_error(err->what());
+        return 0;
+    }
 
     auto nodes = std::get<u64>(result);
     emit("\nNodes searched: " + std::to_string(nodes) + "\n\n");
@@ -1319,7 +1333,8 @@ void Session::position(std::istringstream& is) {
     auto err = engine.set_position(fen, moves);
     if (err.has_value())
     {
-        terminate_on_critical_error(err->what());
+        report_command_error(err->what());
+        return;
     }
 }
 
@@ -1378,10 +1393,8 @@ void Session::on_bestmove(std::string_view bestmove, std::string_view ponder) {
     emit(text);
 }
 
-void Session::terminate_on_critical_error(const std::string& message) {
-    emit("info string CRITICAL ERROR: Command `" + currentCmd + "` failed. Reason: " + message
-         + "\n\n");
-    std::exit(1);
+void Session::report_command_error(const std::string& message) {
+    emit("info string ERROR: Command `" + currentCmd + "` failed. Reason: " + message + "\n");
 }
 
 // ---------------------------------------------------------------------------

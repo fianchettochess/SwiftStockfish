@@ -80,6 +80,7 @@ struct SFEngineImpl {
 #endif
     SFOutputCallback callback  = nullptr;
     const void*      context   = nullptr;
+    std::mutex       callbackMutex;
     bool             exclusive = false;
     std::mutex       writeMutex;
     std::string      argv0;
@@ -90,7 +91,14 @@ struct SFEngineImpl {
 // is dropped, and empty lines are not delivered.
 void deliver_output(const char* text, std::size_t length, void* ctx) {
     auto impl = static_cast<SFEngineImpl*>(ctx);
-    if (!impl->callback)
+    SFOutputCallback cb = nullptr;
+    const void* cbCtx = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(impl->callbackMutex);
+        cb    = impl->callback;
+        cbCtx = impl->context;
+    }
+    if (!cb)
         return;
 
     std::string line;
@@ -98,7 +106,7 @@ void deliver_output(const char* text, std::size_t length, void* ctx) {
         if (!line.empty() && line.back() == '\r')
             line.pop_back();
         if (!line.empty())
-            impl->callback(line.c_str(), impl->context);
+            cb(line.c_str(), cbCtx);
         line.clear();
     };
 
@@ -264,7 +272,8 @@ void sf_destroy(SFEngineRef ref) {
 void sf_set_output_callback(SFEngineRef ref, SFOutputCallback callback, const void* context) {
     if (!ref)
         return;
-    auto impl      = (SFEngineImpl*) ref;
+    auto                        impl = (SFEngineImpl*) ref;
+    std::lock_guard<std::mutex> lock(impl->callbackMutex);
     impl->callback = callback;
     impl->context  = context;
 }
