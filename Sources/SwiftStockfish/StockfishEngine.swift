@@ -122,10 +122,18 @@ public final class StockfishEngine: @unchecked Sendable {
     /// - Parameter concurrency: ``Concurrency/exclusive`` (the default) keeps
     ///   the one-engine-per-process contract; ``Concurrency/independent``
     ///   creates a searcher that runs alongside any others.
+    /// - Parameter networkVerification: ``StockfishNetworkVerification/full``
+    ///   (the default) hashes the nets; ``StockfishNetworkVerification/trustedSignedBundle``
+    ///   checks only presence and byte size and is ONLY for nets inside a
+    ///   code-signed app bundle. ``startupTimings`` reflects the skipped hash.
     ///
     /// - Returns: `nil` if the bridge could not start the engine (e.g. its
     ///   engine thread could not be created under resource exhaustion).
-    public init?(networkDirectory: URL, concurrency: Concurrency = .exclusive) {
+    public init?(
+        networkDirectory: URL,
+        concurrency: Concurrency = .exclusive,
+        networkVerification: StockfishNetworkVerification = .full
+    ) {
         var continuation: AsyncStream<String>.Continuation!
         self._output = AsyncStream(bufferingPolicy: .unbounded) { cont in
             continuation = cont
@@ -139,7 +147,9 @@ public final class StockfishEngine: @unchecked Sendable {
         // process kill. Fail the initializer instead so the caller gets a nil it
         // can handle (e.g. re-provision the net via StockfishNetworkLoader).
         let verificationStart = DispatchTime.now().uptimeNanoseconds
-        guard StockfishNetworkLoader().requiredNetworksSatisfied(in: networkDirectory) else {
+        guard StockfishNetworkLoader().requiredNetworksSatisfied(
+            in: networkDirectory, verification: networkVerification
+        ) else {
             continuation.finish()
             return nil
         }
@@ -197,6 +207,18 @@ public final class StockfishEngine: @unchecked Sendable {
         // gate. After it returns no further callbacks can fire.
         sf_destroy(engine)
         continuation.finish()
+    }
+
+    /// Wait until no exclusive engine is live in this process (the gate
+    /// ``Concurrency/exclusive`` creation blocks on is free). Independent
+    /// engines do not hold it. Returns `true` if the gate freed within
+    /// `timeout` seconds, `false` on timeout, and immediately when nothing is
+    /// live. For tests that run engine lifecycles back to back, so one
+    /// engine's teardown latency does not eat the next test's ready timeout.
+    /// Blocks the calling thread; call it off the main actor.
+    public static func waitUntilIdle(timeout: TimeInterval) -> Bool {
+        let milliseconds = max(0, min(timeout * 1000, Double(Int32.max)))
+        return sf_wait_idle(Int32(milliseconds))
     }
 
     /// Send a raw UCI command (no trailing newline needed).

@@ -46,7 +46,8 @@ public enum StockfishNetworks {
     public static let required: [Network] = [
         // EvalFileDefaultName
         Network(filename: "nn-1a298aa575a0.nnue",
-                sha256: "1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2"),
+                sha256: "1a298aa575a085434d29027978dc36867fe9c5bcea9376654b7a8eba1e52dfc2",
+                byteCount: 98_511_183),
     ]
 
     /// A single NNUE network, identified by its Stockfish filename.
@@ -60,11 +61,19 @@ public enum StockfishNetworks {
         /// prefix-only verification (used by synthetic test fixtures).
         public let sha256: String
 
+        /// The exact size of the net in bytes, when known. Only
+        /// ``StockfishNetworkVerification/trustedSignedBundle`` reads it: that
+        /// mode compares the file's size with this value instead of hashing.
+        /// `nil` (the default, for custom manifests and synthetic fixtures)
+        /// makes the trusted mode fall back to full verification for this net.
+        public let byteCount: Int?
+
         /// Creates a network descriptor. Hexadecimal digest input is normalized
         /// to lowercase before validation by ``StockfishNetworkLoader``.
-        public init(filename: String, sha256: String = "") {
+        public init(filename: String, sha256: String = "", byteCount: Int? = nil) {
             self.filename = filename
             self.sha256 = sha256.lowercased()
+            self.byteCount = byteCount
         }
 
         /// The 12-hex SHA-256 prefix encoded in the filename — i.e. the text

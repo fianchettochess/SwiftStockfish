@@ -14,6 +14,7 @@ public final class StockfishEngine: @unchecked Sendable {
     public func uci()                          // sends "uci"
     public func isReady()                      // sends "isready"
     public func quit()                         // sends "quit" (UCI command only)
+    public static func waitUntilIdle(timeout: TimeInterval) -> Bool  // blocks until no exclusive engine is live
 }
 ```
 
@@ -159,7 +160,9 @@ bool        sf_wait_idle(int timeoutMs);
 ```
 
 `StockfishEngine` is a thin Swift layer over the first five functions,
-handling the callback-to-stream bridging on your behalf. `sf_wait_idle` is intended
+handling the callback-to-stream bridging on your behalf, and exposes the sixth as
+`StockfishEngine.waitUntilIdle(timeout:)` (seconds), so Swift users need not
+import `CStockfish` for it. `sf_wait_idle` is intended
 for custom-lifecycle consumers (e.g. test harnesses) that run engine lifecycles
 back-to-back: it blocks until the exclusive-engine gate is free (no `sf_create`
 engine alive; independent searchers do not hold it), returning `true` if the gate freed within `timeoutMs` or `false` on timeout.

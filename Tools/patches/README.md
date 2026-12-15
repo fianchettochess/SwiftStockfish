@@ -89,6 +89,11 @@ after it syncs the upstream `src/`. Each is a GPLv3 §5(a)-noticed modification:
   searcher's main search thread calls it, so each in-process searcher draws from
   its own generator (seeded from the time and the thread), and concurrent
   searchers playing at a reduced Skill Level no longer race on it.
+- `0012-thread_native.h-utility-qos-on-apple.patch` — on Apple, create every
+  Stockfish thread (`NativeThread::start`, used by the thread pool, `numa.h` and
+  `shm_unix.h`) with `pthread_attr_set_qos_class_np(QOS_CLASS_UTILITY)`. A Darwin
+  pthread starts at default QoS whatever its creator runs at, so search threads
+  otherwise compete with the app's main thread (Fianchetto-92xcy/k34ji lane review).
 
 The package also carries one Stockfish-derived file outside this tree:
 `Sources/CStockfish/searcher/SearcherCore.cpp`, upstream's `Engine` and
