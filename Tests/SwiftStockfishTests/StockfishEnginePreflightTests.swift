@@ -37,8 +37,11 @@ struct StockfishEnginePreflightTests {
 /// `.full` / downloaded nets stop being hashed (a corrupt net is accepted).
 /// WHAT THE USER LOSES: first-analysis latency on every launch, or a corrupt
 /// downloaded net passing the pre-flight and killing the host in `exit()`.
-@Suite("Network verification modes")
-struct StockfishNetworkVerificationTests {
+/// The mode table itself, the missing net and the symlink are gated by the
+/// engine-twin StockfishNetworkVerificationTests; this suite gates only that
+/// the Stockfish loader threads the mode through to every manifest entry.
+@Suite("Network verification modes through the loader")
+struct StockfishLoaderVerificationModeTests {
     private let filename = "nn-000000000abc.nnue"
 
     private func directory(withContent content: Data?) throws -> URL {
@@ -67,39 +70,6 @@ struct StockfishNetworkVerificationTests {
         // No known size: trusted mode falls back to hashing.
         #expect(!StockfishNetworkLoader(networks: [unsized])
             .requiredNetworksSatisfied(in: dir, verification: .trustedSignedBundle))
-    }
-
-    @Test("trusted mode rejects a missing net")
-    func trustedRejectsMissing() throws {
-        let dir = try directory(withContent: nil)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let sized = StockfishNetworks.Network(filename: filename, byteCount: 64)
-        #expect(!StockfishNetworkLoader(networks: [sized])
-            .requiredNetworksSatisfied(in: dir, verification: .trustedSignedBundle))
-    }
-
-    /// The signature vouches for files in the bundle, not for where a symlink
-    /// points, so trusted mode must not follow one (or accept a non-file).
-    @Test("trusted mode fails closed on a symlinked or non-regular net")
-    func trustedRejectsSymlinkAndNonRegular() throws {
-        let sized = StockfishNetworks.Network(filename: filename, byteCount: 64)
-        let target = try directory(withContent: Data(repeating: 7, count: 64))
-        let linked = try directory(withContent: nil)
-        let nonRegular = try directory(withContent: nil)
-        defer { for dir in [target, linked, nonRegular] { try? FileManager.default.removeItem(at: dir) } }
-        try FileManager.default.createSymbolicLink(
-            at: linked.appendingPathComponent(filename),
-            withDestinationURL: target.appendingPathComponent(filename))
-        try FileManager.default.createDirectory(
-            at: nonRegular.appendingPathComponent(filename), withIntermediateDirectories: false)
-
-        // Control: the target itself passes, so only the file kind differs.
-        #expect(StockfishNetworkLoader(networks: [sized])
-            .requiredNetworksSatisfied(in: target, verification: .trustedSignedBundle))
-        #expect(!StockfishNetworkLoader(networks: [sized])
-            .requiredNetworksSatisfied(in: linked, verification: .trustedSignedBundle))
-        #expect(!StockfishNetworkLoader(networks: [sized])
-            .requiredNetworksSatisfied(in: nonRegular, verification: .trustedSignedBundle))
     }
 
     @Test("the pinned required net carries its byte count")

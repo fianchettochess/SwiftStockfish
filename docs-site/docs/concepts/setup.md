@@ -1,8 +1,15 @@
 # Setup & the NNUE Loader
 
 The NNUE networks are large binaries the engine loads from disk at startup.
-`StockfishNetworkLoader` ensures a directory holds **exactly** the required
-networks, and it must complete before the engine is created.
+Bundle them with the app, or download them at runtime: `StockfishNetworkLoader`
+in the `SwiftStockfish` module only *checks* a directory
+(`requiredNetworksSatisfied(in:verification:)`, which `StockfishEngine` runs
+for you), and the opt-in `SwiftStockfishNetworkDownload` product adds
+`ensure(in:progress:)`, which makes a directory hold **exactly** the required
+networks. Either way the nets must be in place before the engine is created.
+The engine module contains no networking code: on Linux, Windows and Android
+URLSession lives in `FoundationNetworking`, which only the download product
+links.
 
 !!! danger "Order matters"
     Stockfish verifies its nets on the first `go`/`ucinewgame` and exits the host
@@ -43,10 +50,19 @@ fixtures without a pinned hash.
 ## The loader
 
 ```swift
+// SwiftStockfish
 public struct StockfishNetworkLoader: Sendable {
     public let networks: [StockfishNetworks.Network]
     public init(networks: [StockfishNetworks.Network] = StockfishNetworks.required)
 
+    public func requiredNetworksSatisfied(
+        in directory: URL,
+        verification: StockfishNetworkVerification = .full
+    ) -> Bool
+}
+
+// SwiftStockfishNetworkDownload (opt-in product)
+extension StockfishNetworkLoader {
     public func ensure(
         in directory: URL,
         progress: (@Sendable (Progress) -> Void)? = nil
@@ -56,12 +72,15 @@ public struct StockfishNetworkLoader: Sendable {
 
 `ensure(in:)`:
 
-1. ensures the directory exists;
-2. **prunes** any `nn-*.nnue` not in the required set, so upgrading from one
+1. validates the whole manifest before touching the filesystem;
+2. ensures the directory exists;
+3. **prunes** any `nn-*.nnue` not in the required set, so upgrading from one
    Stockfish version's networks to another's leaves no stale files behind;
-3. for each required network, keeps it if present and checksum-valid, otherwise
+4. for each required network, keeps it if present and checksum-valid, otherwise
    downloads it (fishtest first, then the official GitHub networks repository),
-   verifies the checksum, and atomically moves it into place.
+   verifies the checksum, atomically moves it into place, and remembers it as
+   verified so the engine created next does not hash it again. The URLSession
+   is created on the first download, once per process.
 
 The operation is **idempotent**: a present, valid network is never
 re-downloaded, so a warm launch performs only a checksum verification.

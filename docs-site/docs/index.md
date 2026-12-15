@@ -18,7 +18,8 @@ that speak UCI over an in-process queue, and the Swift surface is identical on e
 | Type | Role |
 |---|---|
 | `StockfishEngine` | a live engine you talk to in UCI — `send(_:)` commands, read the `output` `AsyncStream` |
-| `StockfishNetworkLoader` | downloads, verifies (SHA-256), and prunes the NNUE evaluation networks |
+| `StockfishNetworkLoader` | verifies the NNUE evaluation networks (SHA-256, or size for a signed bundle) |
+| `SwiftStockfishNetworkDownload` | **opt-in product**: `StockfishNetworkLoader.ensure(in:progress:)` downloads, verifies and prunes the nets at runtime |
 
 ## Requirements
 
@@ -28,8 +29,10 @@ that speak UCI over an in-process queue, and the Swift surface is identical on e
     **entire host process**, not a catchable Swift error.
     `StockfishEngine.init?` preflights the nets and returns `nil` instead of
     letting that happen, but the preflight can only pass if the directory is
-    already correct — so always run `StockfishNetworkLoader.ensure(in:)` (and
-    `await` it) before `StockfishEngine(networkDirectory:)`. Raw `CStockfish`
+    already correct — so bundle the nets, or run
+    `StockfishNetworkLoader.ensure(in:)` from the opt-in
+    `SwiftStockfishNetworkDownload` product (and `await` it), before
+    `StockfishEngine(networkDirectory:)`. Raw `CStockfish`
     consumers get no preflight.
 
 !!! danger "One exclusive engine per process"
@@ -46,6 +49,7 @@ that speak UCI over an in-process queue, and the Swift surface is identical on e
 ```swift
 import Foundation
 import SwiftStockfish
+import SwiftStockfishNetworkDownload   // the opt-in download product
 
 // 1. Ensure the NNUE nets exist BEFORE the engine is created.
 let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

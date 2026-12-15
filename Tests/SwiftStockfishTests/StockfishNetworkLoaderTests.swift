@@ -2,7 +2,11 @@
 //  StockfishNetworkLoaderTests.swift
 //  SwiftStockfishTests
 //
-//  Tests for the loader's prune / verify logic, run entirely OFFLINE.
+//  Tests for the Stockfish-specific half of `ensure(in:progress:)` (the
+//  opt-in SwiftStockfishNetworkDownload module) and of the preflight: the
+//  manifest validation, the fishtest-then-GitHub source order, the `nn-` name
+//  shape and the public errors. The engine-neutral provisioner has its own
+//  twin suite (StockfishNetworkDownloadTests). Run entirely OFFLINE.
 //
 //  Two tricks keep these off the network. Most tests use a SYNTHETIC network
 //  whose filename encodes the real SHA-256 prefix of a fixture we write to
@@ -14,9 +18,13 @@
 
 import Testing
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 // SHA-256 for the synthetic-net hashing assertion lives in TestSHA256.swift,
 // which mirrors the loader's NetworkHasher seam on every platform.
 @testable import SwiftStockfish
+@testable import SwiftStockfishNetworkDownload
 
 @Suite("StockfishNetworkLoader (offline)")
 struct StockfishNetworkLoaderTests {
@@ -35,6 +43,13 @@ struct StockfishNetworkLoaderTests {
     /// A network whose filename matches `syntheticContent`'s real SHA prefix.
     private static var syntheticNet: StockfishNetworks.Network {
         StockfishNetworks.Network(filename: "nn-\(syntheticPrefix).nnue")
+    }
+
+    /// A transport for tests whose nets are all present and valid: any call
+    /// is a failure, and nothing can reach the real network.
+    private static let offline: StockfishNetworkTransport = { url, _ in
+        Issue.record("unexpected download of \(url)")
+        throw URLError(.notConnectedToInternet)
     }
 
     // MARK: - Temp-dir helper
@@ -73,7 +88,7 @@ struct StockfishNetworkLoaderTests {
         try Data("keep me".utf8).write(to: notesURL)
 
         // Only one required net, and it's present+valid → no download attempted.
-        try await StockfishNetworkLoader(networks: [net]).ensure(in: dir)
+        try await StockfishNetworkLoader(networks: [net]).ensure(in: dir, progress: nil, transport: Self.offline)
 
         #expect(fm.fileExists(atPath: validURL.path), "the valid net should be kept")
         #expect(!fm.fileExists(atPath: staleURL.path), "the stale nn-*.nnue should be pruned")
@@ -121,7 +136,7 @@ struct StockfishNetworkLoaderTests {
         try Data("keep me".utf8).write(to: hiddenBystander)
 
         // The required net is present+valid → no download attempted.
-        try await StockfishNetworkLoader(networks: [net]).ensure(in: dir)
+        try await StockfishNetworkLoader(networks: [net]).ensure(in: dir, progress: nil, transport: Self.offline)
 
         #expect(!fm.fileExists(atPath: orphanRequired.path),
                 "orphaned .part staging file for the required net should be pruned")
@@ -145,8 +160,8 @@ struct StockfishNetworkLoaderTests {
         try Self.syntheticContent.write(to: validURL)
 
         let loader = StockfishNetworkLoader(networks: [net])
-        try await loader.ensure(in: dir)
-        try await loader.ensure(in: dir)  // second call must not disturb it
+        try await loader.ensure(in: dir, progress: nil, transport: Self.offline)
+        try await loader.ensure(in: dir, progress: nil, transport: Self.offline)  // must not disturb it
 
         #expect(fm.fileExists(atPath: validURL.path))
         let kept = try Data(contentsOf: validURL)
@@ -184,14 +199,14 @@ struct StockfishNetworkLoaderTests {
 
         // A transport that fails like a host with no usable network.
         let spy = TransportSpy()
-        let transport: StockfishNetworkLoader.Transport = { url, stagingURL in
+        let transport: StockfishNetworkTransport = { url, stagingURL in
             spy.record(url: url, stagingURL: stagingURL)
             throw URLError(.notConnectedToInternet)
         }
 
-        let loader = StockfishNetworkLoader(networks: [corrupt, absent], transport: transport)
+        let loader = StockfishNetworkLoader(networks: [corrupt, absent])
         await #expect(throws: StockfishNetworkLoader.LoaderError.self) {
-            try await loader.ensure(in: dir)
+            try await loader.ensure(in: dir, progress: nil, transport: transport)
         }
 
         // Both sources were tried for the corrupt net, and the throw happened
@@ -228,16 +243,14 @@ struct StockfishNetworkLoaderTests {
         try sentinel.write(to: outside)
 
         let spy = TransportSpy()
-        let loader = StockfishNetworkLoader(
-            networks: [valid, .init(filename: maliciousName)],
-            transport: { url, stagingURL in
-                spy.record(url: url, stagingURL: stagingURL)
-                throw URLError(.notConnectedToInternet)
-            }
-        )
+        let loader = StockfishNetworkLoader(networks: [valid, .init(filename: maliciousName)])
+        let transport: StockfishNetworkTransport = { url, stagingURL in
+            spy.record(url: url, stagingURL: stagingURL)
+            throw URLError(.notConnectedToInternet)
+        }
 
         do {
-            try await loader.ensure(in: dir)
+            try await loader.ensure(in: dir, progress: nil, transport: transport)
             Issue.record("a traversal filename must be rejected")
         } catch StockfishNetworkLoader.LoaderError.invalidNetworkName(let filename) {
             #expect(filename == maliciousName)
@@ -265,16 +278,14 @@ struct StockfishNetworkLoaderTests {
         try Self.syntheticContent.write(to: existing)
 
         let spy = TransportSpy()
-        let loader = StockfishNetworkLoader(
-            networks: [net],
-            transport: { url, stagingURL in
-                spy.record(url: url, stagingURL: stagingURL)
-                throw URLError(.notConnectedToInternet)
-            }
-        )
+        let loader = StockfishNetworkLoader(networks: [net])
+        let transport: StockfishNetworkTransport = { url, stagingURL in
+            spy.record(url: url, stagingURL: stagingURL)
+            throw URLError(.notConnectedToInternet)
+        }
 
         do {
-            try await loader.ensure(in: dir)
+            try await loader.ensure(in: dir, progress: nil, transport: transport)
             Issue.record("a malformed full digest must be rejected")
         } catch StockfishNetworkLoader.LoaderError.checksumMismatch(let filename) {
             #expect(filename == net.filename)
@@ -299,16 +310,14 @@ struct StockfishNetworkLoaderTests {
         try Self.syntheticContent.write(to: existing)
 
         let spy = TransportSpy()
-        let loader = StockfishNetworkLoader(
-            networks: [net],
-            transport: { url, stagingURL in
-                spy.record(url: url, stagingURL: stagingURL)
-                throw URLError(.notConnectedToInternet)
-            }
-        )
+        let loader = StockfishNetworkLoader(networks: [net])
+        let transport: StockfishNetworkTransport = { url, stagingURL in
+            spy.record(url: url, stagingURL: stagingURL)
+            throw URLError(.notConnectedToInternet)
+        }
 
         do {
-            try await loader.ensure(in: dir)
+            try await loader.ensure(in: dir, progress: nil, transport: transport)
             Issue.record("a digest inconsistent with its filename must be rejected")
         } catch StockfishNetworkLoader.LoaderError.checksumMismatch(let filename) {
             #expect(filename == net.filename)
@@ -332,16 +341,14 @@ struct StockfishNetworkLoaderTests {
         try staleBytes.write(to: stale)
 
         let spy = TransportSpy()
-        let loader = StockfishNetworkLoader(
-            networks: [Self.syntheticNet, Self.syntheticNet],
-            transport: { url, stagingURL in
-                spy.record(url: url, stagingURL: stagingURL)
-                throw URLError(.notConnectedToInternet)
-            }
-        )
+        let loader = StockfishNetworkLoader(networks: [Self.syntheticNet, Self.syntheticNet])
+        let transport: StockfishNetworkTransport = { url, stagingURL in
+            spy.record(url: url, stagingURL: stagingURL)
+            throw URLError(.notConnectedToInternet)
+        }
 
         do {
-            try await loader.ensure(in: dir)
+            try await loader.ensure(in: dir, progress: nil, transport: transport)
             Issue.record("a duplicate filename must be rejected")
         } catch StockfishNetworkLoader.LoaderError.checksumMismatch(let filename) {
             #expect(filename == Self.syntheticNet.filename)
@@ -369,16 +376,14 @@ struct StockfishNetworkLoaderTests {
         try Self.syntheticContent.write(to: existing)
 
         let spy = TransportSpy()
-        let loader = StockfishNetworkLoader(
-            networks: [net],
-            transport: { url, stagingURL in
-                spy.record(url: url, stagingURL: stagingURL)
-                throw URLError(.notConnectedToInternet)
-            }
-        )
+        let loader = StockfishNetworkLoader(networks: [net])
+        let transport: StockfishNetworkTransport = { url, stagingURL in
+            spy.record(url: url, stagingURL: stagingURL)
+            throw URLError(.notConnectedToInternet)
+        }
 
         await #expect(throws: StockfishNetworkLoader.LoaderError.self) {
-            try await loader.ensure(in: dir)
+            try await loader.ensure(in: dir, progress: nil, transport: transport)
         }
         #expect(spy.requestedURLs == [
             StockfishNetworkLoader.Source.fishtest.url(for: net.filename),
@@ -386,6 +391,45 @@ struct StockfishNetworkLoaderTests {
         ])
         #expect(!FileManager.default.fileExists(atPath: existing.path),
                 "prefix-only validity must not override a supplied full digest")
+    }
+
+    // MARK: - Install through the Stockfish wrapper
+
+    /// GATES: Stockfish's `ensure` records the net it installs, so the engine
+    /// preflight that follows does not hash it again (Fianchetto-ln54a.1: the
+    /// Stockfish twin never recorded the destination; Reckless's did).
+    /// HOW IT COULD BREAK: the wrapper stops passing the loader's memo to the
+    /// provisioner, or the provisioner's post-install record is dropped.
+    /// WHAT THE USER LOSES: a second full read of a fresh ~100 MB download on
+    /// the first engine start (minutes on hosts without CryptoKit).
+    @Test("a net ensure just downloaded from fishtest is not hashed again by the preflight")
+    func downloadedNetIsRecordedAfterInstall() async throws {
+        let dir = makeTempDir()
+        defer { remove(dir) }
+        let content = Self.syntheticContent
+        let net = StockfishNetworks.Network(
+            filename: Self.syntheticNet.filename, sha256: sha256Hex(content), byteCount: content.count
+        )
+        let spy = TransportSpy()
+        let memo = StockfishVerifiedNetworkMemo()
+        let loader = StockfishNetworkLoader(networks: [net], memo: memo)
+        let reports = ReportLog()
+
+        try await loader.ensure(
+            in: dir,
+            progress: { reports.append($0.file) },
+            transport: { url, stagingURL in
+                spy.record(url: url, stagingURL: stagingURL)
+                try content.write(to: stagingURL)
+                return HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            }
+        )
+
+        #expect(spy.requestedURLs == [StockfishNetworkLoader.Source.fishtest.url(for: net.filename)])
+        #expect(reports.files == [net.filename], "progress must name the file it reports on")
+        #expect(try Data(contentsOf: dir.appendingPathComponent(net.filename)) == content)
+        #expect(loader.requiredNetworksSatisfied(in: dir))
+        #expect(memo.hashCount == 0, "the installed net was hashed \(memo.hashCount) more time(s)")
     }
 
     // MARK: - Progress.fractionCompleted (pure struct logic, no IO)
@@ -418,5 +462,23 @@ struct StockfishNetworkLoaderTests {
             file: "nn-x.nnue", bytesDownloaded: 0, totalBytes: 0
         )
         #expect(zero.fractionCompleted == nil)
+    }
+}
+
+/// Thread-safe record of the files progress was reported for.
+private final class ReportLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reported: [String] = []
+
+    func append(_ file: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        reported.append(file)
+    }
+
+    var files: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return reported
     }
 }

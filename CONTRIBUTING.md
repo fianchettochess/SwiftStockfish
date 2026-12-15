@@ -23,6 +23,22 @@ be checked on both an Apple host (the xcframework path) and Linux (the
 from-source path) when possible. Do not add tests that contact the network to
 the default suite; use the injected transport seam for hermetic loader tests.
 
+## Engine twins
+
+The NNUE hashing, the net check and the download provisioner are shared with
+SwiftReckless as **twins**: the files listed in `Tools/check-engine-twins.py` must be
+byte-identical to SwiftReckless's after name normalisation. Engine-specific facts
+(net names, digests, sizes, URLs, public errors) live only in
+`Sources/SwiftStockfish/StockfishNetworkLoader.swift` and
+`Sources/SwiftStockfishNetworkDownload/StockfishNetworkLoader+Download.swift`. To change
+a twin, edit it here, run `python3 Tools/check-engine-twins.py --update`, copy
+`Tools/engine-twins/` into SwiftReckless, port the change there, and run
+`python3 Tools/check-engine-twins.py --sibling <path to the other checkout>`
+from either repository. CI runs the check without `--sibling`; the release
+workflow (`.github/workflows/release.yml`) also checks out the sibling's default
+branch and runs it with `--sibling`, failing the release on drift, so land the
+port in the sibling's default branch before dispatching a release.
+
 ## Stockfish updates and generated binaries
 
 Use `Tools/update-stockfish.sh <tag>` to refresh the vendored engine and reapply

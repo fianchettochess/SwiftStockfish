@@ -7,19 +7,22 @@ Prepare the NNUE networks, start an engine, and exchange UCI.
 The evaluation networks are large binaries that are **not** embedded in the engine
 (`StockfishConfig.h` sets `NNUE_EMBEDDING_OFF`); the engine loads them from disk at
 startup and **exits the process** if they're missing. `StockfishNetworkLoader`
-ensures a directory holds exactly the required networks.
+checks that a directory holds exactly the required networks; the opt-in
+`SwiftStockfishNetworkDownload` product adds `ensure(in:)`, which downloads them.
 
 Choose one of two delivery models:
 
 === "(a) Runtime download"
 
-    Call `ensure(in:)` at startup into a writable directory, show progress, then
+    Add the `SwiftStockfishNetworkDownload` product (see Installation), then
+    call `ensure(in:)` at startup into a writable directory, show progress, then
     create the engine. Subsequent launches find valid nets and `ensure` is a fast
     checksum-only no-op.
 
     ```swift
     import Foundation
     import SwiftStockfish
+    import SwiftStockfishNetworkDownload   // the opt-in download product
 
     let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("stockfish-nets")

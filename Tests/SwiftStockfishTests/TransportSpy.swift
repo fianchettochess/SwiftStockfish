@@ -2,14 +2,15 @@
 //  TransportSpy.swift
 //  SwiftStockfishTests
 //
-//  Shared test-support for suites that inject a `StockfishNetworkLoader.Transport`
-//  (the loader's hermetic download seam — see the seam note on the typealias).
+//  Shared test support for suites that inject a `StockfishNetworkTransport`
+//  (the download module's hermetic seam). ENGINE TWIN
+//  (Tools/check-engine-twins.py).
 //
 
 import Foundation
 
 /// Thread-safe record of every call an injected transport receives: the
-/// source URL asked for and the staging URL the loader handed it.
+/// source URL asked for and the staging URL the provisioner handed it.
 final class TransportSpy: @unchecked Sendable {
     private let lock = NSLock()
     private var _requestedURLs: [URL] = []

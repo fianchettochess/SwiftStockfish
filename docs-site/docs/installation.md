@@ -36,17 +36,23 @@ details.
 ```swift
 // Package.swift
 dependencies: [
-    .package(url: "https://github.com/fianchettochess/SwiftStockfish.git", from: "19.0.9"),
+    .package(url: "https://github.com/fianchettochess/SwiftStockfish.git", from: "19.0.11"),
 ],
 targets: [
     .target(
         name: "MyChessApp",
         dependencies: [
             .product(name: "SwiftStockfish", package: "SwiftStockfish"),
+            // Opt-in: only if the app downloads its NNUE nets at runtime.
+            // Apps that bundle their nets leave it out and link no networking.
+            .product(name: "SwiftStockfishNetworkDownload", package: "SwiftStockfish"),
         ]
     ),
 ]
 ```
+
+19.0.11 is the first release with the download module split; the
+`SwiftStockfishNetworkDownload` product does not exist in earlier tags.
 
 ### Products
 

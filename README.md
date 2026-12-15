@@ -13,8 +13,10 @@ source is compiled directly.
 In both cases, a small C++ bridge in the `CStockfish` target runs Stockfish
 searchers that speak UCI over an in-process queue, without touching process
 stdio. The `SwiftStockfish` target provides a Swift
-API (`StockfishEngine`) and a version-aware NNUE network manager
-(`StockfishNetworkLoader`).
+API (`StockfishEngine`) and an NNUE network check (`StockfishNetworkLoader`).
+Runtime download of the nets is the opt-in `SwiftStockfishNetworkDownload`
+product (`StockfishNetworkLoader.ensure(in:progress:)`), so apps that bundle
+their nets link no networking code.
 
 The package is distributed under **GPL-3.0** because it ships Stockfish. See
 [License](#license).
@@ -55,8 +57,12 @@ The package is distributed under **GPL-3.0** because it ships Stockfish. See
 Add SwiftStockfish to your package dependencies:
 
 ```swift
-.package(url: "https://github.com/fianchettochess/SwiftStockfish.git", from: "19.0.9")
+.package(url: "https://github.com/fianchettochess/SwiftStockfish.git", from: "19.0.11")
 ```
+
+19.0.11 is the first release with the download module split: the
+`SwiftStockfishNetworkDownload` product exists from that version, so earlier
+19.0.x tags cannot satisfy the products used below.
 
 Package versions track the wrapped Stockfish version. Stockfish 19 maps to the
 `19.0.x` series; patch releases contain wrapper, binary, documentation, or test
@@ -72,6 +78,7 @@ stay on the two-net engine.
 ```swift
 import Foundation
 import SwiftStockfish
+import SwiftStockfishNetworkDownload   // the opt-in download product
 
 // 1. Create a directory for exactly the NNUE nets the engine needs. This must
 //    happen before the engine is created (see the warning below).
@@ -116,8 +123,9 @@ regular file fails closed (`init` returns `nil`). The default, `.full`, hashes.
 > missing or invalid, terminating the entire host process rather than throwing
 > a catchable Swift error. `StockfishEngine.init?` preflights the nets and
 > returns `nil` instead, but the preflight can pass only when the directory is
-> already correct. Always run
-> `StockfishNetworkLoader.ensure(in:)` (and `await` it) before
+> already correct. Bundle the nets, or run
+> `StockfishNetworkLoader.ensure(in:)` from the opt-in
+> `SwiftStockfishNetworkDownload` product (and `await` it), before
 > `StockfishEngine(networkDirectory:)`. Raw `CStockfish` consumers get no
 > preflight.
 
@@ -172,7 +180,8 @@ deliberately ignores `*.nnue`, so the nets are fetched, not committed.)
 
 ### Download at runtime
 
-Call `ensure(in:)` at app startup into a writable directory (Application
+Add the opt-in `SwiftStockfishNetworkDownload` product and call `ensure(in:)`
+at app startup into a writable directory (Application
 Support / Caches), show its `Progress` to the user, then create the engine.
 Subsequent launches find the nets already present and valid, so `ensure` is a
 fast no-op (it verifies checksums, downloads nothing).
@@ -507,7 +516,11 @@ SwiftStockfish/
     SwiftStockfish/              # Swift API
       StockfishEngine.swift      # the engine wrapper (AsyncStream of UCI output)
       StockfishNetworks.swift    # the net manifest: version, required filenames, and pinned SHA-256s
-      StockfishNetworkLoader.swift  # version-aware download / verify / prune
+      StockfishNetworkLoader.swift  # the net check (manifest validation, preflight)
+      StockfishNetworkVerification.swift  # ENGINE TWIN: digest, verified-net memo, verification modes
+    SwiftStockfishNetworkDownload/  # OPT-IN product: runtime download (the only URLSession user)
+      StockfishNetworkDownload.swift      # ENGINE TWIN: prune / stage / verify / install provisioner
+      StockfishNetworkLoader+Download.swift  # ensure(in:progress:): Stockfish's nets, sources and errors
   Tests/
     SwiftStockfishTests/         # logic and filesystem suites; gated live-engine integration suite
   docs-site/                     # MkDocs documentation site
