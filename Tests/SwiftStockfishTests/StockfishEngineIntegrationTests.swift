@@ -27,6 +27,7 @@ import Foundation
 import FoundationNetworking
 #endif
 @testable import SwiftStockfish
+import SwiftStockfishNetworkDownload
 
 /// One persistent, hash-verified NNUE fixture for the entire live test process.
 ///
@@ -237,6 +238,65 @@ struct StockfishEngineIntegrationTests {
         engine.send("go depth 1")
         let bestmove = try await waitForLine(from: engine) { $0.hasPrefix("bestmove") }
         #expect(bestmove.hasPrefix("bestmove"))
+    }
+
+    /// GATES: Chess960 through the wrapper (Fianchetto-27ge6, full 960 support).
+    ///
+    /// HOW IT COULD BREAK BY ACCIDENT: a re-vendor or a bridge change stops
+    /// forwarding `setoption`, the option is renamed, or castling-rights
+    /// parsing regresses to KQkq-only, so a 960 position loses its castling or
+    /// castling is spoken in standard notation (`f1g1`, which in this position
+    /// is also a plain king move).
+    ///
+    /// WHAT THE USER WOULD LOSE: Chess960 games analysed with the wrong rules,
+    /// silently: a missed or invented castle changes every evaluation after it.
+    ///
+    /// Three checks: the engine offers `UCI_Chess960`; it analyses a real 960
+    /// start position given as a Shredder-FEN (`HFhf`) to a legal move; and in
+    /// a position given as an X-FEN (`K`) where castling is the only mate in
+    /// one, it plays the castle as king-takes-rook (`f1h1`), and after that
+    /// castle is applied from the move list the side to move has no move.
+    @Test("Chess960: UCI_Chess960 is offered, a Shredder-FEN start is analysed, castling is king-takes-rook")
+    func chess960() async throws {
+        let dir = try await SharedNNUEFixture.directory.value
+        guard let engine = StockfishEngine(networkDirectory: dir) else {
+            throw IntegrationError.engineCreationFailed
+        }
+        defer { engine.quit() }
+
+        engine.uci()
+        let option = try await waitForLine(from: engine) {
+            $0.hasPrefix("option name UCI_Chess960 ") || $0 == "uciok"
+        }
+        #expect(option == "option name UCI_Chess960 type check default false")
+        if option != "uciok" { _ = try await waitForLine(from: engine) { $0 == "uciok" } }
+
+        engine.send("setoption name UCI_Chess960 value true")
+        engine.send("ucinewgame")
+        engine.isReady()
+        _ = try await waitForLine(from: engine) { $0 == "readyok" }
+
+        // Chess960 start position 0 (BBQNNRKR), Shredder-FEN castling rights.
+        engine.send("position fen bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w HFhf - 0 1")
+        engine.send("go depth 10")
+        let opening = try await waitForLine(from: engine) { $0.hasPrefix("bestmove ") }
+        let move = opening.split(separator: " ").dropFirst().first.map(String.init) ?? ""
+        #expect(
+            move.range(of: "^[a-h][1-8][a-h][1-8][nbrq]?$", options: .regularExpression) != nil,
+            "\(opening) is not a move"
+        )
+
+        // King f1, rook h1 (X-FEN `K`): O-O puts the rook on f1, mating the
+        // boxed-in king on f8. No other white move mates.
+        let castleMate = "4rkr1/4p1p1/8/8/8/8/8/5K1R w K - 0 1"
+        engine.send("position fen \(castleMate)")
+        engine.send("go depth 6")
+        #expect(try await waitForLine(from: engine) { $0.hasPrefix("bestmove ") }.hasPrefix("bestmove f1h1"))
+
+        engine.send("position fen \(castleMate) moves f1h1")
+        engine.send("go depth 1")
+        #expect(try await waitForLine(from: engine) { $0.hasPrefix("bestmove ") } == "bestmove (none)",
+                "f1h1 was not applied as a castle: black still has a move")
     }
 
     @Test("shutdown is idempotent; send after shutdown is a safe no-op")

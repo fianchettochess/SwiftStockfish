@@ -4,7 +4,7 @@
 // SWIFT-CONCURRENCY BACK-DEPLOYMENT — `async`/`await`, `AsyncStream`,
 // `withCheckedThrowingContinuation` and friends back-deploy to exactly iOS 13 /
 // macOS 10.15, no further. The Stockfish engine itself imposes no OS floor; the
-// network loader was written to stay on iOS-13-era Foundation APIs
+// network download module was written to stay on iOS-13-era Foundation APIs
 // (`URLSession.downloadTask(with:completionHandler:)` rather than the iOS-15
 // async `download(from:)`, `appendingPathComponent(_:)` rather than the iOS-16
 // `appending(path:)`). The prebuilt `Stockfish.xcframework` is compiled with
@@ -204,12 +204,22 @@ let package = Package(
         // standalone package-framework link with an undefined
         // `___llvm_profile_runtime`.
         //
-        // The high-level Swift API (engine wrapper + NNUE loader) — the
+        // The high-level Swift API (engine wrapper + NNUE net check) — the
         // primary interface for most consumers.
         .library(
             name: "SwiftStockfish",
             type: .static,
             targets: ["SwiftStockfish"]
+        ),
+        // OPT-IN runtime download of the NNUE nets:
+        // `StockfishNetworkLoader.ensure(in:progress:)`. A separate product so
+        // the engine module never imports URLSession (FoundationNetworking on
+        // Linux, Windows and Android): apps that bundle or supply their nets
+        // link no networking code at all. Fianchetto bundles its nets.
+        .library(
+            name: "SwiftStockfishNetworkDownload",
+            type: .static,
+            targets: ["SwiftStockfishNetworkDownload"]
         ),
         // The low-level C/C++ bridge (sf_create / sf_send_command / …),
         // for community consumers that want to drive UCI engines with their
@@ -233,8 +243,8 @@ let package = Package(
     dependencies: cryptoPackageDeps,
     targets: engineTargets + [
         .target(name: "CStockfishNetworkHash"),
-        // The Swift-facing API: the engine wrapper + the version-aware NNUE
-        // network loader.
+        // The Swift-facing API: the engine wrapper + the NNUE net check
+        // (verification only; no networking).
         .target(
             name: "SwiftStockfish",
             // `cryptoTargetDeps` is empty on Apple (CryptoKit comes from the OS)
@@ -242,6 +252,12 @@ let package = Package(
             // if it were non-empty; it is empty everywhere (see above).
             dependencies: ["CStockfish", "CStockfishNetworkHash"] + cryptoTargetDeps,
             path: "Sources/SwiftStockfish"
+        ),
+        // The opt-in download product (see `products`). Depends on the engine
+        // module for the manifest, the digest check and the verified-net memo.
+        .target(
+            name: "SwiftStockfishNetworkDownload",
+            dependencies: ["SwiftStockfish"]
         ),
         // The test suite. Suites 1 & 2 are pure-logic / offline filesystem
         // tests that run on a plain `swift test` (they NEVER touch the
@@ -252,7 +268,7 @@ let package = Package(
             name: "SwiftStockfishTests",
             // `cryptoTargetDeps` is empty everywhere; the loader test hashes a
             // synthetic net with the package's own `SHA256` off Apple.
-            dependencies: ["SwiftStockfish"] + cryptoTargetDeps
+            dependencies: ["SwiftStockfish", "SwiftStockfishNetworkDownload"] + cryptoTargetDeps
         ),
     ],
     cxxLanguageStandard: .gnucxx20

@@ -8,6 +8,7 @@ only the public Swift API.
 ```swift
 import Foundation
 import SwiftStockfish
+import SwiftStockfishNetworkDownload   // the opt-in download product
 
 func startEngine() async throws -> StockfishEngine {
     let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -128,6 +129,7 @@ resources, avoiding any runtime network access:
 ```swift
 import Foundation
 import SwiftStockfish
+import SwiftStockfishNetworkDownload   // the opt-in download product
 
 @main struct FetchNets {
     static func main() async throws {

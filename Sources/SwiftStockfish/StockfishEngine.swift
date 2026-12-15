@@ -24,7 +24,8 @@ import CStockfish
 ///   net is missing or invalid — which would terminate the entire host process,
 ///   not just throw. This initializer pre-flights the nets and returns `nil`
 ///   instead, but the pre-flight only passes if the directory is already
-///   correct. Run ``StockfishNetworkLoader/ensure(in:progress:)`` first.
+///   correct. Bundle the nets, or run `StockfishNetworkLoader.ensure(in:progress:)`
+///   from the opt-in `SwiftStockfishNetworkDownload` module first.
 ///
 /// - Important: Choose the ``Concurrency`` at creation. An ``Concurrency/exclusive``
 ///   engine (the default, and the only kind before 2026-12) is one of at most

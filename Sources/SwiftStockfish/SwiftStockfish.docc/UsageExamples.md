@@ -13,13 +13,14 @@ Each example reads from ``StockfishEngine/output`` and writes with
 
 ## Full Setup: Loader to Engine to Handshake
 
-Run ``StockfishNetworkLoader/ensure(in:progress:)`` first, create the engine with
+Run `StockfishNetworkLoader.ensure(in:progress:)` first, create the engine with
 ``StockfishEngine/init(networkDirectory:)``, then complete the UCI handshake with
 ``StockfishEngine/uci()`` and ``StockfishEngine/isReady()``.
 
 ```swift
 import Foundation
 import SwiftStockfish
+import SwiftStockfishNetworkDownload   // the opt-in download product
 
 func startEngine() async throws -> StockfishEngine {
     let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -146,13 +147,13 @@ engine.send("go wtime 120000 btime 118000 winc 2000 binc 2000")
 ## Bundle the Nets at Build Time
 
 There are two consumption models. The runtime model downloads on first launch
-with ``StockfishNetworkLoader/ensure(in:progress:)`` (shown above). The
+with `StockfishNetworkLoader.ensure(in:progress:)` (shown above). The
 build-time model runs the loader once during development and ships the resulting
 `nn-*.nnue` files as app resources, so the device needs no network access.
 
 ### Option A: Runtime Download
 
-Call ``StockfishNetworkLoader/ensure(in:progress:)`` into a writable directory at
+Call `StockfishNetworkLoader.ensure(in:progress:)` into a writable directory at
 startup, as in the full-setup example. Subsequent launches find valid nets, and
 `ensure` is a fast checksum-only no-op.
 
@@ -164,6 +165,7 @@ resources:
 ```swift
 import Foundation
 import SwiftStockfish
+import SwiftStockfishNetworkDownload   // the opt-in download product
 
 @main struct FetchNets {
     static func main() async throws {

@@ -7,23 +7,30 @@ Add the package, prepare the NNUE networks, and start an engine.
 SwiftStockfish is a Swift Package Manager dependency. The high-level
 ``SwiftStockfish`` product is the recommended entry point for most applications.
 A lower-level `CStockfish` product exposes the raw C bridge for callers that need
-to manage the engine lifecycle directly.
+to manage the engine lifecycle directly. The opt-in
+`SwiftStockfishNetworkDownload` product adds runtime download of the NNUE nets;
+apps that bundle their nets leave it out and link no networking code.
 
 ## Add the package
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/fianchettochess/SwiftStockfish.git", from: "18.0.11"),
+    .package(url: "https://github.com/fianchettochess/SwiftStockfish.git", from: "19.0.11"),
 ],
 targets: [
     .target(
         name: "MyChessApp",
         dependencies: [
             .product(name: "SwiftStockfish", package: "SwiftStockfish"),
+            // Only if the app downloads its nets at runtime:
+            .product(name: "SwiftStockfishNetworkDownload", package: "SwiftStockfish"),
         ]
     ),
 ]
 ```
+
+19.0.11 is the first release with the download module split; the
+`SwiftStockfishNetworkDownload` product does not exist in earlier tags.
 
 > Important: This package links Stockfish and is therefore a **GPL-3.0** work.
 > Consuming it carries GPL-3.0 obligations on your application. Treat
@@ -38,19 +45,21 @@ targets: [
 
 The evaluation networks are large binaries that are *not* embedded in the engine.
 The engine loads them from disk at startup and exits the process if they are
-missing. ``StockfishNetworkLoader`` populates a directory with the exact networks
-the engine requires.
+missing. ``StockfishNetworkLoader`` checks a directory for the exact networks the
+engine requires; its opt-in download module populates one.
 
 There are two consumption models. Choose the one that fits your application:
 
-**(a) Runtime — download on first launch.** Call ``StockfishNetworkLoader/ensure(in:progress:)``
-into a writable directory at startup, report progress, then create the engine.
+**(a) Runtime — download on first launch.** Add the
+`SwiftStockfishNetworkDownload` product and call
+`StockfishNetworkLoader.ensure(in:progress:)` into a writable directory at startup, report progress, then create the engine.
 Subsequent launches find valid networks, and `ensure` becomes a fast,
 checksum-only no-op.
 
 ```swift
 import Foundation
 import SwiftStockfish
+import SwiftStockfishNetworkDownload   // the opt-in download product
 
 let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("stockfish-nets")
