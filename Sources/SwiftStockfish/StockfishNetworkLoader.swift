@@ -634,7 +634,16 @@ final class VerifiedNetworkCache: @unchecked Sendable {
     /// report success, then the engine calls `exit(EXIT_FAILURE)` inside
     /// `verify_networks()` on the first `go` / `ucinewgame` — terminating the host
     /// process with no Swift error to catch. This converts that into a clean nil.
-    public func requiredNetworksSatisfied(in directory: URL) -> Bool {
+    ///
+    /// - Parameter verification: ``StockfishNetworkVerification/full`` (the
+    ///   default) hashes every net. ``StockfishNetworkVerification/trustedSignedBundle``
+    ///   checks only presence and expected byte size; use it ONLY for nets
+    ///   inside a code-signed app bundle. A symlinked or non-regular net fails
+    ///   closed.
+    public func requiredNetworksSatisfied(
+        in directory: URL,
+        verification: StockfishNetworkVerification = .full
+    ) -> Bool {
         do {
             try validateManifest()
         } catch {
@@ -642,10 +651,39 @@ final class VerifiedNetworkCache: @unchecked Sendable {
         }
         for network in networks {
             let url = directory.appendingPathComponent(network.filename)
+            if verification == .trustedSignedBundle, let expected = network.byteCount {
+                guard Self.fileSize(at: url) == expected else { return false }
+                continue
+            }
             guard (try? verify(fileAt: url, matches: network)) == true else {
                 return false
             }
         }
         return true
     }
+
+    /// Size in bytes of a regular file, or `nil` when absent, unreadable, a
+    /// symlink (not followed) or any other non-regular file.
+    private static func fileSize(at url: URL) -> Int? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = (attributes[.size] as? NSNumber)?.intValue
+        else { return nil }
+        return size
+    }
+}
+
+/// How strictly ``StockfishEngine`` checks the NNUE nets before creating the engine.
+public enum StockfishNetworkVerification: Sendable, Equatable {
+    /// Hash every required net (SHA-256) against its pinned digest, using the
+    /// in-process memo for nets already verified. The right choice for nets
+    /// that were downloaded or live anywhere writable.
+    case full
+    /// Check only that each required net is present and has its expected byte
+    /// size (``StockfishNetworks/Network/byteCount``); no SHA-256. Use this
+    /// ONLY for nets inside a code-signed app bundle, where the code signature
+    /// already guarantees the contents. A net without a known byte count is
+    /// still fully verified. A net that is a symlink (never followed) or not a
+    /// regular file fails closed: the check reports it unsatisfied.
+    case trustedSignedBundle
 }

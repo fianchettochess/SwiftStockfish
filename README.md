@@ -101,10 +101,14 @@ engine.send("go depth 20")
 For startup diagnostics, `engine.startupTimings` reports monotonic elapsed
 seconds for `networkVerificationSeconds` and `bridgeCreationSeconds`. The
 first includes the full network integrity check (or a successful in-process
-cache lookup); the second includes the native bridge's exclusive-engine gate
+cache lookup), or under `.trustedSignedBundle` only the size check; the second includes the native bridge's exclusive-engine gate
 (exclusive engines only). UCI handshake and search time are measured
 separately by the caller. These values
 are available after successful creation and do not alter verification or caching.
+Pass `networkVerification: .trustedSignedBundle` to `StockfishEngine(networkDirectory:)`
+to skip the SHA-256 hash and check only each net's presence and byte size; use it
+ONLY for nets inside a code-signed app bundle. A net that is a symlink or not a
+regular file fails closed (`init` returns `nil`). The default, `.full`, hashes.
 
 > [!WARNING]
 > **Run the loader before creating the engine.** Stockfish verifies its NNUE

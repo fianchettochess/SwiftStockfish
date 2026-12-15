@@ -36,7 +36,9 @@ class Session;
 
 // Builds a searcher. `argv0` plays the role of Stockfish's argv[0]: the net is
 // looked up in its directory. Blocks while the net loads (first user only).
-// Search threads are created on the calling thread, so they inherit its QoS.
+// Search threads are created on the calling thread; on Apple they run at
+// QOS_CLASS_UTILITY, set where Stockfish creates them (Tools/patches/0012),
+// since Darwin threads do not inherit their creator's QoS.
 // With `syzygyAllowed` false, `setoption name SyzygyPath` is refused with an
 // `info string` and the option keeps its value: loading tablebases is
 // process-wide and waits for every searcher in the process to go idle.

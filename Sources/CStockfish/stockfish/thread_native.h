@@ -23,6 +23,9 @@
     #include <thread>
 #else
     #include <pthread.h>
+    #if defined(__APPLE__)
+        #include <pthread/qos.h>
+    #endif
     #include <cstdlib>
     #include <cstring>
     #include <functional>
@@ -94,6 +97,19 @@ class NativeThread {
         {
             pthread_attr_setstacksize(attr, TH_STACK_SIZE);
         }
+#if defined(__APPLE__)
+        /*
+          Modified for SwiftStockfish, 2026-12-15 (GPLv3 5(a) modification notice).
+
+          Change relative to upstream Stockfish sf_19: on Apple platforms every
+          engine thread is created at QOS_CLASS_UTILITY. Darwin starts a
+          pthread_create'd thread at the default QoS whatever its creator's,
+          so the bridge pinning its own session thread to utility does not
+          reach the search threads; without this they run above utility and
+          starve the host app's main thread while they saturate the cores.
+        */
+        pthread_attr_set_qos_class_np(attr, QOS_CLASS_UTILITY, 0);
+#endif
 
         auto start_routine = [](void* ptr) -> void* {
             auto f = reinterpret_cast<ThreadCallableBase*>(ptr);

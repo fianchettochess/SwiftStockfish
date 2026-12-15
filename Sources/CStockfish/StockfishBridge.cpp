@@ -122,7 +122,8 @@ void deliver_output(const char* text, std::size_t length, void* ctx) {
 
 // The session thread body, shared by the Apple (pthread) and non-Apple
 // (std::thread) arms. Builds the searcher HERE, so its search threads are
-// created by (and inherit the QoS of) this thread, then executes commands
+// created by this thread (their QoS is set where Stockfish creates them, not
+// inherited: see below), then executes commands
 // until `quit`, or until the queue is shut down (EOF reads as `quit`).
 // One sf_send_command string may hold several '\n'-separated lines; each runs
 // in order, as the old getline-based input did. Lines after a `quit` are
@@ -172,11 +173,15 @@ SFEngineRef create_engine(const char* nnueDir, bool exclusive) {
         impl->argv0 = "stockfish";
 
 #if defined(__APPLE__)
-    // Pin the engine thread (and the search workers it creates) to
-    // QOS_CLASS_UTILITY. Without this they inherit the QoS of whichever Swift
-    // queue called `sf_create` — historically `.userInitiated` — which puts
-    // the search workers at the same priority class as the SwiftUI main
-    // thread. On the 2026-05-29 Instruments trace that produced 9 Microhangs
+    // Pin the session thread to QOS_CLASS_UTILITY. Darwin does NOT pass a
+    // creator's QoS on to a pthread_create'd thread (it starts at
+    // QOS_CLASS_DEFAULT), so this pins only the session thread; Stockfish's
+    // own search threads get utility where Stockfish creates them
+    // (stockfish/thread_native.h, Tools/patches/0012). Gated by the
+    // integration test "session and multi-threaded search threads run at
+    // utility QoS". Above utility (historically `.userInitiated`, or the
+    // default a new thread gets) the search workers compete with the SwiftUI
+    // main thread. On the 2026-05-29 Instruments trace that produced 9 Microhangs
     // of 300-380 ms each: while Stockfish workers saturated the P cores at
     // userInitiated, every main-thread SwiftUI transaction commit stretched
     // from ~5 ms to ~40 ms because the scheduler had no headroom. Lowering to

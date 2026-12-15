@@ -212,9 +212,12 @@ let package = Package(
             targets: ["SwiftStockfish"]
         ),
         // The low-level C/C++ bridge (sf_create / sf_send_command / …),
-        // for consumers that want to drive UCI engines with their own engine
-        // lifecycle rather than the Swift wrapper. (Fianchetto uses this to
-        // keep its existing start/stop generation logic during validation.)
+        // for community consumers that want to drive UCI engines with their
+        // own engine lifecycle rather than the Swift wrapper. Fianchetto does
+        // not need it: it uses `StockfishEngine`, including
+        // `StockfishEngine.waitUntilIdle(timeout:)` for the one bridge call its
+        // tests used (`sf_wait_idle`). The product is kept as documented
+        // public API (see docs-site "Driving the engine").
         .library(
             name: "CStockfish",
             type: .static,
