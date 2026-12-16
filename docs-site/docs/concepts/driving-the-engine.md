@@ -76,7 +76,7 @@ func bestMove(for fen: String, depth: Int, engine: StockfishEngine) async -> Str
     Stockfish's parser asserts on inconsistent metadata and **aborts the process**.
     If you build FENs from your own state, sanitize them first — with
     [ChessCore](https://github.com/fianchettochess/ChessCore), send
-    `position.stockfishSafeFEN`.
+    `position.consistentFEN`.
 
 ## Search controls
 

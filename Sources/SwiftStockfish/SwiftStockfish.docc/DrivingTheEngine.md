@@ -76,7 +76,7 @@ let move = await bestMove(
 
 > Tip: When the FEN comes from your own board state, sanitize it first. If you
 > use [ChessCore](https://github.com/fianchettochess/ChessCore), send
-> `position.stockfishSafeFEN` — Stockfish's parser asserts on inconsistent
+> `position.consistentFEN` — Stockfish's parser asserts on inconsistent
 > metadata and will abort the process otherwise.
 
 ## Search controls
