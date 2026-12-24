@@ -109,7 +109,8 @@ if useBinaryEngine {
 engineTargets = [
     .binaryTarget(
         name: "StockfishEngine",
-        path: "Frameworks/Stockfish.xcframework"
+        url: "https://github.com/fianchettochess/SwiftStockfish/releases/download/19.0.12/Stockfish.xcframework.zip",
+        checksum: "661c69c0d472a3e062460dc5e4de44168a5bd8234edce747c755864c5d716fc1"
     ),
     .target(
         name: "CStockfish",
