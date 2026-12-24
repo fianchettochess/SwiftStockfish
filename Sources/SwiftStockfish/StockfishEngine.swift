@@ -99,12 +99,17 @@ public final class StockfishEngine: @unchecked Sendable {
     private let teardownLock = NSLock()
     private var isShutdown = false
 
-    // The output stream and its continuation. The continuation is fed from the
-    // C callback (which fires synchronously on the bridge's engine thread), so access
-    // goes through `AsyncStream.Continuation`, which is itself Sendable / thread
-    // safe.
     private let _output: AsyncStream<String>
-    private let continuation: AsyncStream<String>.Continuation
+
+    /// What the C callback feeds on the engine's threads, in place of the
+    /// engine itself: a callback that held the last reference to the engine
+    /// would run `deinit` there, and the engine's thread would join itself.
+    /// `AsyncStream.Continuation` is itself Sendable / thread safe.
+    private final class OutputSink: Sendable {
+        let continuation: AsyncStream<String>.Continuation
+        init(_ continuation: AsyncStream<String>.Continuation) { self.continuation = continuation }
+    }
+    private let sink: OutputSink
 
     /// An async stream of UCI output lines from the engine, in order.
     ///
@@ -139,7 +144,7 @@ public final class StockfishEngine: @unchecked Sendable {
         self._output = AsyncStream(bufferingPolicy: .unbounded) { cont in
             continuation = cont
         }
-        self.continuation = continuation
+        self.sink = OutputSink(continuation)
 
         // C1 — pre-flight the NNUE nets before creating the engine. A missing or
         // corrupt net would let `sf_create` succeed and `uci`/`isready` both
@@ -174,16 +179,14 @@ public final class StockfishEngine: @unchecked Sendable {
         )
         self.engine = ref
 
-        // Bridge `self` into the C callback's `void *context` via an unretained
-        // pointer. `self` outlives the bridge: `deinit` stops the bridge's
-        // threads (sf_destroy joins them) before `self` is deallocated, so the
-        // callback never fires against a freed object.
-        let context = Unmanaged.passUnretained(self).toOpaque()
+        // The callback gets the sink, never `self`: see `OutputSink`. The sink
+        // outlives the callbacks, because this engine owns it and `deinit`
+        // joins the engine's threads before the engine's properties go.
+        let context = Unmanaged.passUnretained(sink).toOpaque()
         sf_set_output_callback(engine, { linePtr, ctx in
             guard let linePtr, let ctx else { return }
             let line = String(cString: linePtr)
-            let me = Unmanaged<StockfishEngine>.fromOpaque(ctx).takeUnretainedValue()
-            me.continuation.yield(line)
+            Unmanaged<OutputSink>.fromOpaque(ctx).takeUnretainedValue().continuation.yield(line)
         }, context)
     }
 
@@ -207,7 +210,7 @@ public final class StockfishEngine: @unchecked Sendable {
         // bridge, and (for an exclusive engine) releases the process-wide
         // gate. After it returns no further callbacks can fire.
         sf_destroy(engine)
-        continuation.finish()
+        sink.continuation.finish()
     }
 
     /// Wait until no exclusive engine is live in this process (the gate

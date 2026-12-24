@@ -279,6 +279,44 @@ extension StockfishEngineIntegrationTests {
         #expect(StockfishEngine.networkDiagnostics.searchersLive == 0)
     }
 
+    /// GATES: an engine whose last reference goes while it prints still ends,
+    /// and gives back its threads and its network.
+    ///
+    /// HOW IT COULD BREAK BY ACCIDENT: the output callback runs on the engine's
+    /// own threads. If it holds the engine, even for one line, it can end up
+    /// with the last reference; `deinit` then runs there and the thread waits
+    /// for itself. Each round releases the engine at another line of a search
+    /// that prints without pause.
+    ///
+    /// WHAT THE USER WOULD LOSE: the app crashes, or no engine starts again
+    /// until it is relaunched.
+    @Test("dropping the last reference while output arrives ends the engine", .timeLimit(.minutes(2)))
+    func droppingTheLastReferenceDuringOutput() async throws {
+        let dir = try await SharedNNUEFixture.directory.value
+        for round in 0..<40 {
+            var engine = StockfishEngine(networkDirectory: dir, concurrency: .independent)
+            weak var released = engine
+            let output = try #require(engine?.output, "no engine in round \(round)")
+            for command in ["setoption name Hash value 1", "setoption name MultiPV value 20",
+                            "position startpos", "go infinite"] {
+                engine?.send(command)
+            }
+            var seen = 0
+            for await line in output where line.hasPrefix("info depth") {
+                seen += 1
+                if seen > round { break }
+            }
+            engine = nil
+
+            let deadline = Date().addingTimeInterval(10)
+            while released != nil || StockfishEngine.networkDiagnostics.live != 0, Date() < deadline {
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+            try #require(released == nil && StockfishEngine.networkDiagnostics.live == 0,
+                         "the engine did not end in round \(round)")
+        }
+    }
+
     /// GATES: a searcher reused across games with `ucinewgame` answers exactly
     /// as a fresh one does.
     ///
